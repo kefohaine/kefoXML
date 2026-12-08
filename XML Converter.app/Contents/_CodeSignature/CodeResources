@@ -4,6 +4,10 @@
 <dict>
 	<key>files</key>
 	<dict>
+		<key>Resources/AppIcon.icns</key>
+		<data>
+		uXqey0k/jOWSLnaKwr9pfsRPd/g=
+		</data>
 		<key>Resources/GPL-3.0.txt</key>
 		<data>
 		hiS82uVbru8AzRHV38+mD2hxCgI=
@@ -15,6 +19,13 @@
 	</dict>
 	<key>files2</key>
 	<dict>
+		<key>Resources/AppIcon.icns</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			K5iQ077/WNzhaJjWyMyQDQQa5wp8rSZ/7OBe2WsCGR0=
+			</data>
+		</dict>
 		<key>Resources/GPL-3.0.txt</key>
 		<dict>
 			<key>hash2</key>

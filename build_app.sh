@@ -10,6 +10,8 @@ LICENSE_SOURCE="$PROJECT_ROOT/dswiki-build/src/dswiki/tags/indexer-1.1.0/COPYING
 INDEXER_BUNDLE="$APP/Contents/Resources/indexer"
 LICENSE_BUNDLE="$APP/Contents/Resources/GPL-3.0.txt"
 ARCH="$(uname -m)"
+ICON_SOURCE="$ROOT/AppIcon.icns"
+ICON_BUNDLE="$APP/Contents/Resources/AppIcon.icns"
 
 if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
   echo "Unsupported build architecture: $ARCH" >&2
@@ -25,6 +27,11 @@ if [[ ${#SOURCES[@]} -eq 0 ]]; then
 fi
 
 mkdir -p "$MODULE_CACHE" "$APP/Contents/MacOS" "$APP/Contents/Resources"
+if [[ ! -f "$ICON_SOURCE" ]]; then
+  echo "Missing app icon source: $ICON_SOURCE" >&2
+  exit 1
+fi
+cp "$ICON_SOURCE" "$ICON_BUNDLE"
 if [[ -x "$INDEXER_SOURCE" ]]; then
   cp "$INDEXER_SOURCE" "$INDEXER_BUNDLE"
 elif [[ ! -x "$INDEXER_BUNDLE" ]]; then
