@@ -15,24 +15,24 @@ enum DSwikiMergeMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .completeDumps: return "Complete MediaWiki dumps"
-        case .orderedFragments: return "Fragments of one XML document"
+        case .completeDumps: return "Individual"
+        case .orderedFragments: return "Fragmented"
         }
     }
 
     var explanation: String {
         switch self {
         case .completeDumps:
-            return "Each input is a complete MediaWiki XML document. The first dump supplies root and siteinfo; page elements follow the selected order."
+            return "Each input is an individual XML dump."
         case .orderedFragments:
-            return "Each .xml.bz2 contains a byte-range part of the same XML document. Parts are concatenated in order, then validated."
+            return "Local parts follow list order. MWCFE page-range files are merged as XML dumps."
         }
     }
 }
 
 enum DSwikiInputSource {
     case local([URL])
-    case wikimedia(snapshot: WikimediaDumpSnapshot, files: [WikimediaDumpFile])
+    case mwcfe(snapshot: WikimediaDumpSnapshot, files: [WikimediaDumpFile])
 }
 
 enum DSwikiAddonWorkflow {
@@ -47,12 +47,12 @@ enum DSwikiAddonWorkflow {
     ) throws -> DSwikiAddonResult {
         try cancellation.check()
         let manager = FileManager.default
-        let remoteInfo: (WikimediaDumpSnapshot, [WikimediaDumpFile])?
+        let mwcfeInfo: (WikimediaDumpSnapshot, [WikimediaDumpFile])?
         let requestedArchives: [URL]
         let languageCode: String
         switch source {
         case .local(let archives):
-            remoteInfo = nil
+            mwcfeInfo = nil
             requestedArchives = archives
             guard !archives.isEmpty else { throw XMLConverterError.message("Select at least one .xml.bz2 input.") }
             let normalizedPaths = archives.map { $0.standardizedFileURL.path }
@@ -74,21 +74,20 @@ enum DSwikiAddonWorkflow {
                 throw XMLConverterError.message("Input filenames must share the same two-letter language prefix, such as frwiki-…xml.bz2.")
             }
             languageCode = detected
-        case .wikimedia(let snapshot, let files):
-            remoteInfo = (snapshot, files)
+        case .mwcfe(let snapshot, let files):
+            mwcfeInfo = (snapshot, files)
             guard !files.isEmpty else { throw XMLConverterError.message("Select at least one XML shard from the checksum-verified snapshot.") }
             guard Set(files.map(\.fileName)).count == files.count,
                   files.allSatisfy({ snapshot.files.contains($0) }) else {
-                throw XMLConverterError.message("The selected remote shards do not belong to this snapshot manifest.")
+                throw XMLConverterError.message("The selected files do not belong to this MWCFE snapshot manifest.")
             }
-            let prefix = String(snapshot.wikiID.prefix(while: { $0.isLetter }))
-            guard isDSwikiLanguageCode(prefix) else {
-                throw XMLConverterError.message("DSwiki needs a two-letter language code; this wiki ID does not map to a supported DSwiki language prefix.")
+            guard let prefix = WikimediaCatalog.dswikiLanguageCode(forWikiID: snapshot.wikiID) else {
+                throw XMLConverterError.message("No supported two-letter DSwiki language code can be derived from the MWCFE wiki ID \(snapshot.wikiID).")
             }
-            languageCode = prefix.lowercased()
-            requestedArchives = []
+            languageCode = prefix
+            requestedArchives = files.map { snapshot.directoryURL.appendingPathComponent($0.fileName) }
         }
-        let inputCount = remoteInfo?.1.count ?? requestedArchives.count
+        let inputCount = mwcfeInfo?.1.count ?? requestedArchives.count
         if mode == .orderedFragments && inputCount < 2 {
             throw XMLConverterError.message("Fragment mode requires at least two ordered .xml.bz2 inputs.")
         }
@@ -101,7 +100,7 @@ enum DSwikiAddonWorkflow {
         let freeAttributes = try manager.attributesOfFileSystem(forPath: outputParentURL.path)
         let freeBytes = (freeAttributes[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
         let baseEstimate = max(Int64(1) * 1_073_741_824, totalInputBytes * 12 + largestInputBytes * 8 + 536_870_912)
-        let requiredBytes = remoteInfo == nil ? baseEstimate : max(Int64(2) * 1_073_741_824, baseEstimate)
+        let requiredBytes = mwcfeInfo == nil ? baseEstimate : max(Int64(2) * 1_073_741_824, baseEstimate)
         guard freeBytes >= requiredBytes else {
             throw XMLConverterError.message("Estimated free-space need: \(XMLConverterEngine.byteString(requiredBytes)); available: \(XMLConverterEngine.byteString(freeBytes)). Choose a volume with more space.")
         }
@@ -127,8 +126,8 @@ enum DSwikiAddonWorkflow {
             onLog(text)
         }
         let sourceLabel: String
-        if let (snapshot, _) = remoteInfo {
-            sourceLabel = "Wikimedia \(snapshot.wikiID), snapshot \(snapshot.date) (SHA256SUMS verified)"
+        if let (snapshot, _) = mwcfeInfo {
+            sourceLabel = "Wikimedia Foundation MWCFE \(snapshot.wikiID), snapshot \(snapshot.date)"
         } else {
             sourceLabel = "Local files"
         }
@@ -149,28 +148,20 @@ enum DSwikiAddonWorkflow {
                 stagedArchives.append(staged)
                 log(String(format: "%02d. %@\n", index + 1, sourceURL.path))
             }
-        case .wikimedia(let snapshot, let files):
-            let selectedSnapshot = WikimediaDumpSnapshot(
-                wikiID: snapshot.wikiID,
-                date: snapshot.date,
-                directoryURL: snapshot.directoryURL,
-                manifestURL: snapshot.manifestURL,
-                manifestText: snapshot.manifestText,
-                files: files
-            )
-            onStatus("Downloading verified Wikimedia shards…", "Every selected archive is checked against SHA256SUMS before use.")
-            stagedArchives = try WikimediaCatalog.downloadAndVerify(
-                selectedSnapshot,
-                to: sourcesFolder,
-                cancellation: cancellation,
-                onStatus: { status in onStatus(status, "Downloaded content is streamed to disk and SHA-256 checked.") },
-                onProgress: { fraction in onProgress(0.16 + (fraction ?? 0) * 0.42) }
-            )
-            for (index, archive) in stagedArchives.enumerated() {
+        case .mwcfe(let snapshot, let files):
+            for (index, file) in files.enumerated() {
                 try cancellation.check()
-                onStatus("Testing BZip2 stream \(index + 1) of \(stagedArchives.count)…", archive.lastPathComponent)
+                let sourceURL = snapshot.directoryURL.appendingPathComponent(file.fileName)
+                let archive = sourcesFolder.appendingPathComponent(String(format: "%02d-", index + 1) + file.fileName)
+                onStatus("Copying MWCFE file \(index + 1) of \(files.count)…", file.fileName)
+                try XMLConverterEngine.copyFile(sourceURL, to: archive, cancellation: cancellation) { fraction in
+                    onProgress(0.16 + ((Double(index) + (fraction ?? 0)) / Double(max(1, files.count))) * 0.42)
+                }
+                _ = try WikimediaCatalog.verifySHA256(of: archive, expected: file.sha256, cancellation: cancellation)
+                onStatus("Checking BZip2 stream \(index + 1) of \(files.count)…", file.fileName)
                 try XMLConverterEngine.validateCompressed(archive, format: .bzip2, onOutput: log, cancellation: cancellation)
-                log(String(format: "%02d. verified %@\n", index + 1, archive.lastPathComponent))
+                stagedArchives.append(archive)
+                log(String(format: "%02d. SHA-256 verified %@\n", index + 1, file.fileName))
             }
         }
         onProgress(0.58)
@@ -189,7 +180,7 @@ enum DSwikiAddonWorkflow {
         let mergedPageCount: Int?
         switch mode {
         case .completeDumps:
-            onStatus("Merging complete MediaWiki dumps…", "Streaming pages in source order; retaining siteinfo from the first dump.")
+            onStatus("Merging individual dumps…", "Keeping page order and the first dump's site information.")
             onProgress(nil)
             mergedPageCount = try MediaWikiXMLMerger.mergeCompleteBzip2Dumps(
                 stagedArchives,
@@ -200,17 +191,30 @@ enum DSwikiAddonWorkflow {
                 onOutput: log
             )
         case .orderedFragments:
-            onStatus("Combining ordered XML fragments…", "Decompressing each part once and validating the reconstructed document.")
-            onProgress(nil)
-            try MediaWikiXMLMerger.concatenateXMLFragments(
-                stagedArchives,
-                workingDirectory: workingDirectory,
-                to: mergedURL,
-                cancellation: cancellation,
-                onProgress: { onStatus($0, "Fragment order is the order shown in the list.") },
-                onOutput: log
-            )
-            mergedPageCount = nil
+            if mwcfeInfo != nil {
+                onStatus("Merging fragmented MWCFE files…", "Combining page ranges from their XML documents in file order.")
+                onProgress(nil)
+                mergedPageCount = try MediaWikiXMLMerger.mergeCompleteBzip2Dumps(
+                    stagedArchives,
+                    workingDirectory: workingDirectory,
+                    to: mergedURL,
+                    cancellation: cancellation,
+                    onProgress: { onStatus($0, "Page-range files follow the order shown in the library.") },
+                    onOutput: log
+                )
+            } else {
+                onStatus("Joining XML fragments…", "Rebuilding one document in file order.")
+                onProgress(nil)
+                try MediaWikiXMLMerger.concatenateXMLFragments(
+                    stagedArchives,
+                    workingDirectory: workingDirectory,
+                    to: mergedURL,
+                    cancellation: cancellation,
+                    onProgress: { onStatus($0, "Fragment order follows the list.") },
+                    onOutput: log
+                )
+                mergedPageCount = nil
+            }
         }
         try cancellation.check()
         log("Validated merged XML: raw/\(mergedURL.lastPathComponent) (\(XMLConverterEngine.byteString(XMLConverterEngine.fileSize(mergedURL))))\n")

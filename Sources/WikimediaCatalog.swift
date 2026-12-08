@@ -33,8 +33,8 @@ enum WikimediaCatalogError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .message(let value): return value
-        case .httpStatus(let status, let url): return "Wikimedia returned HTTP \(status) for \(url.absoluteString)."
-        case .malformedManifest(let reason): return "The Wikimedia SHA256SUMS manifest could not be trusted: \(reason)"
+        case .httpStatus(let status, let url): return "Wikimedia Foundation returned HTTP \(status) for \(url.absoluteString)."
+        case .malformedManifest(let reason): return "The MWCFE SHA256SUMS manifest could not be trusted: \(reason)"
         case .checksumMismatch(let name, let expected, let actual):
             return "SHA-256 verification failed for \(name). Expected \(expected), received \(actual). The downloaded file was removed."
         }
@@ -43,6 +43,129 @@ enum WikimediaCatalogError: LocalizedError {
 
 enum WikimediaCatalog {
     static let baseURL = URL(string: "https://dumps.wikimedia.org/other/mediawiki_content_current/")!
+
+    static var libraryRootURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return support.appendingPathComponent("XML Converter/MWCFE", isDirectory: true)
+    }
+
+    static func storedSnapshots(root: URL = libraryRootURL) throws -> [WikimediaDumpSnapshot] {
+        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
+        let manager = FileManager.default
+        let wikiFolders = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
+        var snapshots: [WikimediaDumpSnapshot] = []
+        for wikiFolder in wikiFolders where isSafeWikiID(wikiFolder.lastPathComponent) {
+            let dateFolders = try manager.contentsOfDirectory(at: wikiFolder, includingPropertiesForKeys: [.isDirectoryKey])
+            for dateFolder in dateFolders {
+                let date = dateFolder.lastPathComponent
+                guard date.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { continue }
+                let wikiID = wikiFolder.lastPathComponent
+                let namedManifest = dateFolder.appendingPathComponent("SHA256SUMS-\(wikiID)-\(date).txt")
+                let manifestURL = manager.fileExists(atPath: namedManifest.path) ? namedManifest : dateFolder.appendingPathComponent("SHA256SUMS")
+                guard let data = try? Data(contentsOf: manifestURL), let text = String(data: data, encoding: .utf8),
+                      let listedFiles = try? parseManifest(text) else { continue }
+                let downloadedFiles = listedFiles.filter { entry in
+                    let url = dateFolder.appendingPathComponent(entry.fileName)
+                    return manager.fileExists(atPath: url.path) && XMLConverterEngine.fileSize(url) > 0
+                }
+                guard !downloadedFiles.isEmpty else { continue }
+                snapshots.append(WikimediaDumpSnapshot(
+                    wikiID: wikiID,
+                    date: date,
+                    directoryURL: dateFolder,
+                    manifestURL: manifestURL,
+                    manifestText: text,
+                    files: downloadedFiles
+                ))
+            }
+        }
+        return snapshots.sorted {
+            $0.wikiID == $1.wikiID ? $0.date > $1.date : $0.wikiID.localizedStandardCompare($1.wikiID) == .orderedAscending
+        }
+    }
+
+    static func downloadToLibrary(
+        _ snapshot: WikimediaDumpSnapshot,
+        files: [WikimediaDumpFile],
+        cancellation: OperationCancellation,
+        onStatus: @escaping (String) -> Void,
+        onProgress: @escaping (Double?) -> Void
+    ) throws -> [URL] {
+        guard !files.isEmpty, Set(files.map(\.fileName)).count == files.count,
+              files.allSatisfy({ snapshot.files.contains($0) }) else {
+            throw WikimediaCatalogError.malformedManifest("the selected library download does not match the snapshot manifest")
+        }
+        let folder = libraryRootURL
+            .appendingPathComponent(snapshot.wikiID, isDirectory: true)
+            .appendingPathComponent(snapshot.date, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var saved: [URL] = []
+        for (index, file) in files.enumerated() {
+            try cancellation.check()
+            let local = folder.appendingPathComponent(file.fileName)
+            if FileManager.default.fileExists(atPath: local.path) {
+                _ = try verifySHA256(of: local, expected: file.sha256, cancellation: cancellation)
+                saved.append(local)
+                onProgress(Double(index + 1) / Double(files.count))
+                continue
+            }
+            let oneFileSnapshot = WikimediaDumpSnapshot(
+                wikiID: snapshot.wikiID,
+                date: snapshot.date,
+                directoryURL: snapshot.directoryURL,
+                manifestURL: snapshot.manifestURL,
+                manifestText: snapshot.manifestText,
+                files: [file]
+            )
+            let downloaded = try downloadAndVerify(
+                oneFileSnapshot,
+                to: folder,
+                numberWithOrder: false,
+                cancellation: cancellation,
+                onStatus: onStatus,
+                onProgress: { fraction in
+                    let bounded = min(1, max(0, fraction ?? 0))
+                    onProgress((Double(index) + bounded) / Double(files.count))
+                }
+            )
+            saved.append(contentsOf: downloaded)
+        }
+        return saved
+    }
+
+    static func deleteLibraryFiles(from snapshot: WikimediaDumpSnapshot, fileNames: Set<String>) throws {
+        guard !fileNames.isEmpty, fileNames.allSatisfy({ name in snapshot.files.contains(where: { $0.fileName == name }) }) else {
+            throw WikimediaCatalogError.message("Select downloaded files from this MWCFE library snapshot to delete.")
+        }
+        for name in fileNames {
+            let file = snapshot.directoryURL.appendingPathComponent(name).standardizedFileURL
+            let parent = file.deletingLastPathComponent().standardizedFileURL
+            guard parent == snapshot.directoryURL.standardizedFileURL,
+                  name.range(of: #"^[A-Za-z0-9._-]+\.xml\.bz2$"#, options: .regularExpression) != nil else {
+                throw WikimediaCatalogError.message("The selected library path is not safe to remove.")
+            }
+            try FileManager.default.removeItem(at: file)
+        }
+        let manifestCandidates = [
+            snapshot.directoryURL.appendingPathComponent("SHA256SUMS-\(snapshot.wikiID)-\(snapshot.date).txt"),
+            snapshot.directoryURL.appendingPathComponent("SHA256SUMS")
+        ]
+        if (try? FileManager.default.contentsOfDirectory(atPath: snapshot.directoryURL.path).filter { $0.lowercased().hasSuffix(".xml.bz2") }.isEmpty) == true {
+            for manifest in manifestCandidates where FileManager.default.fileExists(atPath: manifest.path) {
+                try? FileManager.default.removeItem(at: manifest)
+            }
+            try? FileManager.default.removeItem(at: snapshot.directoryURL)
+        }
+    }
+
+    static func dswikiLanguageCode(forWikiID wikiID: String) -> String? {
+        let normalized = wikiID.lowercased()
+        guard isSafeWikiID(normalized), normalized.hasSuffix("wiki") else { return nil }
+        let code = String(normalized.dropLast(4))
+        guard code.count == 2, code.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
+        return code
+    }
 
     static var countries: [CountryChoice] {
         let locale = Locale.current
@@ -105,6 +228,7 @@ enum WikimediaCatalog {
     static func downloadAndVerify(
         _ snapshot: WikimediaDumpSnapshot,
         to folder: URL,
+        numberWithOrder: Bool = true,
         cancellation: OperationCancellation,
         onStatus: @escaping (String) -> Void,
         onProgress: @escaping (Double?) -> Void
@@ -121,8 +245,9 @@ enum WikimediaCatalog {
         for (index, entry) in snapshot.files.enumerated() {
             try cancellation.check()
             let numberedName = String(format: "%02d-", index + 1) + entry.fileName
-            let destination = folder.appendingPathComponent(numberedName)
-            let partial = folder.appendingPathComponent(".\(numberedName).partial-\(UUID().uuidString)")
+            let destinationName = numberWithOrder ? numberedName : entry.fileName
+            let destination = folder.appendingPathComponent(destinationName)
+            let partial = folder.appendingPathComponent(".\(destinationName).partial-\(UUID().uuidString)")
             let fileURL = snapshot.directoryURL.appendingPathComponent(entry.relativePath)
             onStatus("Downloading \(index + 1) of \(snapshot.files.count): \(entry.fileName)")
             do {
@@ -204,7 +329,7 @@ enum WikimediaCatalog {
         }
     }
 
-    private static func parseManifest(_ text: String) throws -> [WikimediaDumpFile] {
+    static func parseManifest(_ text: String) throws -> [WikimediaDumpFile] {
         var result: [WikimediaDumpFile] = []
         for (lineNumber, line) in text.split(whereSeparator: \.isNewline).enumerated() {
             let pieces = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
@@ -237,7 +362,7 @@ enum WikimediaCatalog {
     private static func get(_ url: URL, cancellation: OperationCancellation) throws -> (Data, HTTPURLResponse) {
         try cancellation.check()
         guard url.absoluteString.hasPrefix(baseURL.absoluteString) else {
-            throw WikimediaCatalogError.message("Catalogue request is outside the required Wikimedia current-dumps root.")
+            throw WikimediaCatalogError.message("The MWCFE request is outside the required Wikimedia Foundation content-export root.")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -259,10 +384,10 @@ enum WikimediaCatalog {
         let result = box.get()
         if let error = result.error { throw error }
         guard let response = result.response, let data = result.data else {
-            throw WikimediaCatalogError.message("Wikimedia returned an empty response for \(url.absoluteString).")
+            throw WikimediaCatalogError.message("Wikimedia Foundation returned an empty response for \(url.absoluteString).")
         }
         guard response.url?.absoluteString.hasPrefix(baseURL.absoluteString) == true else {
-            throw WikimediaCatalogError.message("Wikimedia redirected outside the required current-dumps root.")
+            throw WikimediaCatalogError.message("Wikimedia Foundation redirected outside the required MWCFE root.")
         }
         return (data, response)
     }
@@ -275,7 +400,7 @@ enum WikimediaCatalog {
     ) throws {
         try cancellation.check()
         guard source.absoluteString.hasPrefix(baseURL.absoluteString) else {
-            throw WikimediaCatalogError.message("Archive URL is outside the required Wikimedia current-dumps root.")
+            throw WikimediaCatalogError.message("Archive URL is outside the required Wikimedia Foundation MWCFE root.")
         }
         var request = URLRequest(url: source)
         request.httpMethod = "GET"
@@ -365,7 +490,7 @@ private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate {
             return
         }
         guard response.url?.absoluteString.hasPrefix(WikimediaCatalog.baseURL.absoluteString) == true else {
-            setError(WikimediaCatalogError.message("Wikimedia redirected outside the required current-dumps root."))
+            setError(WikimediaCatalogError.message("Wikimedia Foundation redirected outside the required MWCFE root."))
             return
         }
         do {

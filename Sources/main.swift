@@ -11,12 +11,12 @@ struct XMLConverterApp: App {
             ContentView()
         }
         .windowResizability(.contentSize)
-        .defaultSize(width: 1040, height: 820)
+        .defaultSize(width: 900, height: 760)
     }
 }
 
 struct ContentView: View {
-    @StateObject private var converter = ConverterModel()
+    @StateObject private var converter = TextConverterModel()
     @StateObject private var dswiki = DSwikiAddonModel()
 
     var body: some View {
@@ -26,12 +26,12 @@ struct ContentView: View {
             DSwikiAddonTab(model: dswiki)
                 .tabItem { Label("DSwiki Add-on", systemImage: "books.vertical") }
         }
-        .padding(16)
-        .frame(minWidth: 900, minHeight: 720)
+        .padding(14)
+        .frame(minWidth: 820, minHeight: 650)
     }
 }
 
-private struct OperationProgress: View {
+struct OperationProgress: View {
     let isActive: Bool
     let progress: Double?
     let status: String
@@ -72,7 +72,7 @@ private struct OperationProgress: View {
     }
 }
 
-private struct ConverterTab: View {
+private struct LegacyXMLConverterTab: View {
     @ObservedObject var model: ConverterModel
 
     var body: some View {
@@ -232,7 +232,7 @@ private struct DSwikiAddonTab: View {
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("DSwiki Add-on").font(.title2.bold())
-                    Text("Use local archives or find and verify current Wikimedia content dumps.")
+                    Text("Local XML archives or downloaded Wikimedia Foundation exports.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -263,11 +263,8 @@ private struct DSwikiAddonTab: View {
                     Picker("Mode", selection: $model.mode) {
                         ForEach(DSwikiMergeMode.allCases) { mode in Text(mode.title).tag(mode) }
                     }
-                    .disabled(model.isRunning || model.sourceMode == .wikimedia)
+                    .disabled(model.isRunning || model.sourceMode == .mwcfe)
                     Text(model.mode.explanation)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("Complete-dump mode preserves the first source's siteinfo and does not deduplicate duplicate pages. Fragment mode is only for ordered byte ranges from one XML document.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -308,7 +305,7 @@ private struct DSwikiAddonTab: View {
             OperationProgress(isActive: model.isRunning, progress: model.progress, status: model.status, onCancel: model.cancel)
 
             ScrollView {
-                Text(model.logText.isEmpty ? "The add-on keeps local or verified source archives, a validated merged XML bridge, the indexer copy, database files and an activity log in the new build folder." : model.logText)
+                Text(model.logText.isEmpty ? "Operation details appear here." : model.logText)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(model.logText.isEmpty ? Color.secondary : Color.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,11 +315,7 @@ private struct DSwikiAddonTab: View {
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
-            .frame(minHeight: 120)
-
-            Text("The add-on tests local BZip2 streams and verifies each selected remote shard against its snapshot SHA256SUMS before indexing. Large exports need substantial disk space and time.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(minHeight: 100)
         }
         .fileImporter(
             isPresented: $model.isImporterPresented,
@@ -388,7 +381,7 @@ private struct DSwikiAddonTab: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .frame(minHeight: 64, maxHeight: 125)
+                .frame(minHeight: 100, maxHeight: 190)
                 .background(Color(nsColor: .textBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 7))
             }
@@ -397,7 +390,7 @@ private struct DSwikiAddonTab: View {
     }
 
     private var catalogueSection: some View {
-        GroupBox("Wikimedia current-dump catalogue") {
+        GroupBox("MediaWiki Content File Exports (MWCFE)") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     Picker("Country", selection: Binding(get: { model.countryCode }, set: { model.setCountryCode($0) })) {
@@ -405,17 +398,17 @@ private struct DSwikiAddonTab: View {
                     }
                     .frame(width: 230)
                     .disabled(model.isRunning)
-                    Button("Search country", systemImage: "magnifyingglass") { model.searchCountry() }
+                    Button("Search", systemImage: "magnifyingglass") { model.searchCountry() }
                         .disabled(model.isRunning)
                     Spacer()
                 }
                 HStack(spacing: 8) {
-                    if !model.availableWikiIDs.isEmpty {
+                    if !model.visibleWikiIDs.isEmpty {
                         Picker("Suggested wiki", selection: Binding(
                             get: { model.selectedWikiID },
                             set: { model.selectWikiID($0) }
                         )) {
-                            ForEach(model.availableWikiIDs, id: \.self) { Text($0).tag($0) }
+                            ForEach(model.visibleWikiIDs, id: \.self) { Text($0).tag($0) }
                         }
                         .frame(width: 200)
                         .disabled(model.isRunning)
@@ -424,19 +417,47 @@ private struct DSwikiAddonTab: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(minWidth: 180)
                         .disabled(model.isRunning)
-                    Button("Find latest ready snapshot") { model.findSnapshot() }
+                    Button("Find snapshot") { model.findSnapshot() }
                         .disabled(model.isRunning || model.wikiID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                HStack(spacing: 8) {
+                    Toggle("Downloaded only", isOn: $model.downloadedOnly)
+                        .toggleStyle(.checkbox)
+                        .disabled(model.isRunning)
+                    if !model.visibleLibrarySnapshots.isEmpty {
+                        Picker("Library", selection: Binding(
+                            get: { model.selectedLibrarySnapshotID },
+                            set: { model.selectLibrarySnapshot($0) }
+                        )) {
+                            Text("Choose downloaded snapshot").tag("")
+                            ForEach(model.visibleLibrarySnapshots) { stored in
+                                Text("\(stored.wikiID) · \(stored.date) (\(stored.files.count))").tag(stored.id)
+                            }
+                        }
+                        .frame(maxWidth: 330)
+                        .disabled(model.isRunning)
+                    }
+                    Spacer()
+                    Text("\(model.librarySnapshots.count) saved snapshot(s)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if let snapshot = model.snapshot {
                     HStack(spacing: 8) {
-                        Label("Ready snapshot: \(snapshot.wikiID) · \(snapshot.date)", systemImage: "checkmark.seal.fill")
+                        Label("\(model.snapshotIsStored ? "Library" : "Snapshot"): \(snapshot.wikiID) · \(snapshot.date)", systemImage: model.snapshotIsStored ? "internaldrive.fill" : "checkmark.seal.fill")
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(.green)
-                        Text("SHA256SUMS found · \(snapshot.files.count) XML shard(s)")
+                        Text("SHA256SUMS · \(snapshot.files.count) file(s)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Select all") { model.selectAllRemoteFiles() }.disabled(model.isRunning)
+                        if model.snapshotIsStored {
+                            Button("Delete", systemImage: "trash", role: .destructive) { model.deleteSelected() }
+                                .disabled(model.isRunning || model.selectedRemoteFiles.isEmpty)
+                        } else {
+                            Button("Download", systemImage: "arrow.down.to.line") { model.downloadSelected() }
+                                .disabled(model.isRunning || model.selectedRemoteFiles.isEmpty)
+                        }
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 3) {
@@ -451,6 +472,9 @@ private struct DSwikiAddonTab: View {
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Spacer()
+                                        if model.isDownloaded(file, in: snapshot) {
+                                            Text("Saved").font(.caption2).foregroundStyle(.green)
+                                        }
                                         Text(String(file.sha256.prefix(12)) + "…")
                                             .font(.system(.caption2, design: .monospaced))
                                             .foregroundStyle(.secondary)
@@ -462,11 +486,11 @@ private struct DSwikiAddonTab: View {
                         }
                         .padding(5)
                     }
-                    .frame(minHeight: 50, maxHeight: 100)
+                    .frame(minHeight: 110, maxHeight: 220)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                 } else {
-                    Text("Choose a country and search. Wikimedia is organized by wiki ID, not country; the suggested ID is editable for multilingual or unmapped countries.")
+                    Text("Search by country or enter a wiki ID. MWCFE exports are organized by wiki and snapshot date.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -478,9 +502,9 @@ private struct DSwikiAddonTab: View {
 
 enum DSwikiSourceMode: String, CaseIterable, Identifiable {
     case local
-    case wikimedia
+    case mwcfe
     var id: String { rawValue }
-    var title: String { self == .local ? "Local files" : "Wikimedia catalogue" }
+    var title: String { self == .local ? "Local files" : "MWCFE library" }
 }
 
 @MainActor
@@ -678,7 +702,7 @@ final class DSwikiAddonModel: ObservableObject {
     @Published var mode: DSwikiMergeMode = .completeDumps
     @Published var outputURL: URL?
     @Published var status = "Ready"
-    @Published var detail = "Add a .xml.bz2 dump or find a Wikimedia snapshot."
+    @Published var detail = "Add a local archive or browse MWCFE."
     @Published var logText = ""
     @Published var isRunning = false
     @Published var operationIsBuild = false
@@ -692,24 +716,36 @@ final class DSwikiAddonModel: ObservableObject {
     @Published var wikiID = ""
     @Published var snapshot: WikimediaDumpSnapshot?
     @Published var selectedRemoteFiles: Set<String> = []
+    @Published var snapshotIsStored = false
+    @Published var librarySnapshots: [WikimediaDumpSnapshot] = (try? WikimediaCatalog.storedSnapshots()) ?? []
+    @Published var downloadedOnly = false
+    @Published var selectedLibrarySnapshotID = ""
     private var operationID = UUID()
     private var cancellation: OperationCancellation?
+
+    var visibleLibrarySnapshots: [WikimediaDumpSnapshot] { librarySnapshots }
+    var visibleWikiIDs: [String] {
+        guard downloadedOnly else { return availableWikiIDs }
+        let saved = Set(librarySnapshots.map(\.wikiID))
+        return availableWikiIDs.filter { saved.contains($0) }
+    }
 
     var canStart: Bool {
         guard !isRunning, outputParentURL != nil else { return false }
         let count: Int
         switch sourceMode {
         case .local: count = archives.count
-        case .wikimedia: count = selectedRemoteFiles.count
+        case .mwcfe: count = selectedRemoteFiles.count
         }
-        return count >= (mode == .orderedFragments ? 2 : 1) && (sourceMode == .local || snapshot != nil)
+        return count >= (mode == .orderedFragments ? 2 : 1) && (sourceMode == .local || (snapshot != nil && snapshotIsStored))
     }
 
     func setSourceMode(_ value: DSwikiSourceMode) {
         sourceMode = value
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
-        if value == .wikimedia { mode = .completeDumps }
+        if value == .mwcfe { mode = .orderedFragments } else { mode = .completeDumps }
     }
 
     func setCountryCode(_ value: String) {
@@ -718,12 +754,14 @@ final class DSwikiAddonModel: ObservableObject {
         selectedWikiID = ""
         wikiID = ""
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
     }
 
     func editWikiID(_ value: String) {
         wikiID = value
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
     }
 
@@ -768,8 +806,9 @@ final class DSwikiAddonModel: ObservableObject {
         let selectedCountry = countryCode
         let fallbackWikiID = wikiID.trimmingCharacters(in: .whitespacesAndNewlines)
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
-        let (id, token, registry) = begin("Searching Wikimedia catalogue…", build: false)
+        let (id, token, registry) = begin("Searching MWCFE…", build: false)
         detail = "Matching country language suggestions to live wiki IDs."
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
@@ -800,10 +839,11 @@ final class DSwikiAddonModel: ObservableObject {
                     if !chosen.isEmpty { self.wikiID = chosen }
                     if let found {
                         self.snapshot = found
-                        self.selectedRemoteFiles = Set(found.files.map(\.fileName))
+                        self.snapshotIsStored = false
+                        self.selectedRemoteFiles = []
                         self.status = "Ready snapshot found"
                         self.detail = "\(found.wikiID) · \(found.date) · \(found.files.count) manifest-listed XML shard(s)."
-                        self.append("Found ready Wikimedia snapshot \(found.wikiID)/\(found.date); SHA256SUMS lists \(found.files.count) XML archive(s).\n", id: id)
+                        self.append("Found MWCFE snapshot \(found.wikiID)/\(found.date); SHA256SUMS lists \(found.files.count) XML archive(s).\n", id: id)
                     } else {
                         self.snapshot = nil
                         self.status = "No wiki ID suggestion"
@@ -819,6 +859,7 @@ final class DSwikiAddonModel: ObservableObject {
         selectedWikiID = value
         wikiID = value
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
         if !value.isEmpty { findSnapshot() }
     }
@@ -826,6 +867,7 @@ final class DSwikiAddonModel: ObservableObject {
     func findSnapshot() {
         let requestedID = wikiID.trimmingCharacters(in: .whitespacesAndNewlines)
         snapshot = nil
+        snapshotIsStored = false
         selectedRemoteFiles = []
         let (id, token, registry) = begin("Finding latest ready snapshot…", build: false)
         detail = "Checking official wiki and snapshot listings for SHA256SUMS."
@@ -835,12 +877,13 @@ final class DSwikiAddonModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.operationID == id else { ForegroundTaskRegistry.finish(registry); return }
                     self.snapshot = found
+                    self.snapshotIsStored = false
                     self.selectedWikiID = found.wikiID
                     self.wikiID = found.wikiID
-                    self.selectedRemoteFiles = Set(found.files.map(\.fileName))
+                    self.selectedRemoteFiles = []
                     self.status = "Ready snapshot found"
                     self.detail = "\(found.wikiID) · \(found.date) · \(found.files.count) manifest-listed XML shard(s)."
-                    self.append("Found ready Wikimedia snapshot \(found.wikiID)/\(found.date); SHA256SUMS lists \(found.files.count) XML archive(s).\n", id: id)
+                    self.append("Found MWCFE snapshot \(found.wikiID)/\(found.date); SHA256SUMS lists \(found.files.count) XML archive(s).\n", id: id)
                     self.finishCatalog(registry: registry)
                 }
             } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
@@ -853,6 +896,88 @@ final class DSwikiAddonModel: ObservableObject {
         if selected { selectedRemoteFiles.insert(fileName) } else { selectedRemoteFiles.remove(fileName) }
     }
 
+    func isDownloaded(_ file: WikimediaDumpFile, in snapshot: WikimediaDumpSnapshot) -> Bool {
+        let localFolder = WikimediaCatalog.libraryRootURL
+            .appendingPathComponent(snapshot.wikiID, isDirectory: true)
+            .appendingPathComponent(snapshot.date, isDirectory: true)
+        return FileManager.default.fileExists(atPath: localFolder.appendingPathComponent(file.fileName).path)
+    }
+
+    func selectLibrarySnapshot(_ id: String) {
+        selectedLibrarySnapshotID = id
+        guard let stored = librarySnapshots.first(where: { $0.id == id }) else { return }
+        snapshot = stored
+        snapshotIsStored = true
+        wikiID = stored.wikiID
+        selectedWikiID = stored.wikiID
+        selectedRemoteFiles = Set(stored.files.map(\.fileName))
+        mode = .orderedFragments
+        detail = "Downloaded snapshot · \(stored.files.count) file(s) ready in the MWCFE library."
+    }
+
+    func refreshLibrary() {
+        librarySnapshots = (try? WikimediaCatalog.storedSnapshots()) ?? []
+        if let current = librarySnapshots.first(where: { $0.id == selectedLibrarySnapshotID }) {
+            if snapshotIsStored { snapshot = current }
+        } else if snapshotIsStored {
+            snapshot = nil
+            snapshotIsStored = false
+            selectedRemoteFiles = []
+        }
+    }
+
+    func downloadSelected() {
+        guard let snapshot, !snapshotIsStored else { return }
+        let selected = snapshot.files.filter { selectedRemoteFiles.contains($0.fileName) }
+        guard !selected.isEmpty else { return }
+        let remoteSnapshot = snapshot
+        let (id, token, registry) = begin("Downloading MWCFE files…", build: false)
+        detail = "Each file is verified against the snapshot SHA256SUMS before it enters the library."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let saved = try WikimediaCatalog.downloadToLibrary(
+                    remoteSnapshot,
+                    files: selected,
+                    cancellation: token,
+                    onStatus: { value in DispatchQueue.main.async { self?.update(value, detail: "Downloading and checking SHA-256…", id: id) } },
+                    onProgress: { value in DispatchQueue.main.async { self?.setProgress(value, id: id) } }
+                )
+                DispatchQueue.main.async {
+                    guard let self, self.operationID == id else { ForegroundTaskRegistry.finish(registry); return }
+                    self.refreshLibrary()
+                    if let stored = self.librarySnapshots.first(where: { $0.id == remoteSnapshot.id }) {
+                        self.selectedLibrarySnapshotID = stored.id
+                        self.snapshot = stored
+                        self.snapshotIsStored = true
+                        self.selectedRemoteFiles = Set(saved.map(\.lastPathComponent))
+                        self.mode = .orderedFragments
+                    }
+                    self.finishSuccess("Download complete", message: "Verified and saved \(saved.count) file(s) to the MWCFE library.\n", id: id, registry: registry)
+                }
+            } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
+        }
+    }
+
+    func deleteSelected() {
+        guard let snapshot, snapshotIsStored else { return }
+        let selected = selectedRemoteFiles
+        guard !selected.isEmpty else { return }
+        do {
+            try WikimediaCatalog.deleteLibraryFiles(from: snapshot, fileNames: selected)
+            append("Deleted \(selected.count) downloaded file(s) from the MWCFE library.\n")
+            refreshLibrary()
+            if let remaining = librarySnapshots.first(where: { $0.id == snapshot.id }) {
+                self.snapshot = remaining
+                snapshotIsStored = true
+                selectedRemoteFiles = Set(remaining.files.map(\.fileName))
+            } else {
+                self.snapshot = nil
+                snapshotIsStored = false
+                selectedRemoteFiles = []
+            }
+        } catch { reportImportError(error) }
+    }
+
     func start() {
         guard canStart, let outputParentURL else { return }
         let selectedMode = mode
@@ -860,10 +985,10 @@ final class DSwikiAddonModel: ObservableObject {
         switch sourceMode {
         case .local:
             selectedSource = .local(archives)
-        case .wikimedia:
+        case .mwcfe:
             guard let snapshot else { return }
             let chosen = snapshot.files.filter { selectedRemoteFiles.contains($0.fileName) }
-            selectedSource = .wikimedia(snapshot: snapshot, files: chosen)
+            selectedSource = .mwcfe(snapshot: snapshot, files: chosen)
         }
         let (id, token, registry) = begin("Preparing build…", build: true)
         completed = false
@@ -966,4 +1091,187 @@ final class DSwikiAddonModel: ObservableObject {
         }
         ForegroundTaskRegistry.finish(registry)
     }
+}
+
+
+@MainActor
+final class TextConverterModel: ObservableObject {
+    @Published var sourceURL: URL?
+    @Published var destinationURL: URL?
+    @Published var targetCodec: ConverterCodec = .bzip2
+    @Published var comparison: [TextCompressionComparison]?
+    @Published var status = "Ready"
+    @Published var logText = ""
+    @Published var isBusy = false
+    @Published var progress: Double?
+    @Published var showError = false
+    @Published var errorMessage = ""
+    private var operationID = UUID()
+    private var cancellation: OperationCancellation?
+
+    var canConvert: Bool { !isBusy && sourceURL != nil && destinationURL != nil }
+
+    func setTargetCodec(_ codec: ConverterCodec) {
+        guard targetCodec != codec else { return }
+        targetCodec = codec
+        updateDestinationName()
+    }
+
+    func chooseSource() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a supported text file"
+        panel.prompt = "Use file"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.data]
+        if panel.runModal() == .OK, let url = panel.url {
+            guard DetectedTextFile.detect(url) != nil else {
+                failImmediately("Choose XML, TXT, Markdown, JSON, HTML, CSV or LOG, optionally compressed as .gz, .bz2 or single-file .zip.")
+                return
+            }
+            sourceURL = url
+            destinationURL = nil
+            comparison = nil
+            append("Selected: \(url.path)\nDetected: \(DetectedTextFile.detect(url)?.documentType.title ?? "text") / \(DetectedTextFile.detect(url)?.codec.title ?? "plain")\n")
+        }
+    }
+
+    func chooseDestination() {
+        guard let sourceURL, let detected = DetectedTextFile.detect(sourceURL) else { return }
+        let panel = NSSavePanel()
+        panel.title = "Save converted file"
+        panel.prompt = "Choose output"
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowedContentTypes = [.data]
+        panel.nameFieldStringValue = detected.baseName + "." + detected.documentType.fileExtension + targetCodec.filenameSuffix
+        if panel.runModal() == .OK, let url = panel.url { destinationURL = url }
+    }
+
+    func convert() {
+        guard let sourceURL, let destinationURL else { return }
+        let codec = targetCodec
+        let (id, token, registry) = begin("Converting…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try TextFileConverter.convert(
+                    source: sourceURL, destination: destinationURL, targetCodec: codec,
+                    onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
+                    onOutput: { value in DispatchQueue.main.async { self?.append(value, id: id) } },
+                    cancellation: token,
+                    onProgress: { value in DispatchQueue.main.async { self?.setProgress(value, id: id) } }
+                )
+                DispatchQueue.main.async { self?.finishSuccess("Conversion complete", message: "Output: \(destinationURL.path)\n", id: id, registry: registry) }
+            } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
+        }
+    }
+
+    func validate() {
+        guard let sourceURL else { return }
+        let (id, token, registry) = begin("Validating…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let result = try TextFileConverter.validateFile(
+                    source: sourceURL,
+                    onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
+                    onOutput: { value in DispatchQueue.main.async { self?.append(value, id: id) } },
+                    cancellation: token,
+                    onProgress: { value in DispatchQueue.main.async { self?.setProgress(value, id: id) } }
+                )
+                DispatchQueue.main.async { self?.finishSuccess("Validation complete", message: result + "\n", id: id, registry: registry) }
+            } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
+        }
+    }
+
+    func compare() {
+        guard let sourceURL else { return }
+        let (id, token, registry) = begin("Comparing compression…")
+        comparison = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let result = try TextFileConverter.compare(
+                    source: sourceURL,
+                    onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
+                    onOutput: { value in DispatchQueue.main.async { self?.append(value, id: id) } },
+                    cancellation: token,
+                    onProgress: { value in DispatchQueue.main.async { self?.setProgress(value, id: id) } }
+                )
+                DispatchQueue.main.async {
+                    guard let self else { ForegroundTaskRegistry.finish(registry); return }
+                    self.comparison = result
+                    self.finishSuccess("Comparison complete", message: "Benchmarked plain, GZip, BZip2 and ZIP outputs.\n", id: id, registry: registry)
+                }
+            } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
+        }
+    }
+
+    func cancel() {
+        guard isBusy else { return }
+        status = "Cancelling…"
+        cancellation?.cancel()
+    }
+
+    func clearLog() { logText = "" }
+
+    private func updateDestinationName() {
+        guard let destinationURL, let detected = sourceURL.flatMap(DetectedTextFile.detect) else { return }
+        self.destinationURL = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent(detected.baseName + "." + detected.documentType.fileExtension + targetCodec.filenameSuffix)
+    }
+
+    private func begin(_ value: String) -> (UUID, OperationCancellation, UUID) {
+        operationID = UUID()
+        let token = OperationCancellation()
+        cancellation = token
+        let registry = ForegroundTaskRegistry.begin(token)
+        isBusy = true
+        progress = nil
+        showError = false
+        errorMessage = ""
+        status = value
+        logText = "Operation started.\n"
+        return (operationID, token, registry)
+    }
+
+    private func setStatus(_ value: String, id: UUID) {
+        if operationID == id && status != "Cancelling…" { status = value }
+    }
+
+    private func setProgress(_ value: Double?, id: UUID) { if operationID == id { progress = value } }
+
+    private func append(_ value: String, id: UUID? = nil) {
+        if let id, operationID != id { return }
+        logText += value
+        if logText.count > 30_000 { logText = String(logText.suffix(25_000)) }
+    }
+
+    private func finishSuccess(_ value: String, message: String, id: UUID, registry: UUID) {
+        guard operationID == id else { ForegroundTaskRegistry.finish(registry); return }
+        isBusy = false
+        progress = 1
+        status = value
+        append(message, id: id)
+        cancellation = nil
+        ForegroundTaskRegistry.finish(registry)
+    }
+
+    private func finish(_ error: Error, id: UUID, registry: UUID) {
+        guard operationID == id else { ForegroundTaskRegistry.finish(registry); return }
+        isBusy = false
+        progress = nil
+        cancellation = nil
+        if error is XMLConverterError, case XMLConverterError.cancelled = error {
+            status = "Cancelled"
+            append("\nOperation cancelled; temporary files were removed.\n", id: id)
+        } else {
+            status = "Operation failed"
+            errorMessage = error.localizedDescription
+            showError = true
+            append("\nERROR: \(error.localizedDescription)\n", id: id)
+        }
+        ForegroundTaskRegistry.finish(registry)
+    }
+
+    private func failImmediately(_ message: String) { errorMessage = message; showError = true }
 }

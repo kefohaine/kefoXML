@@ -1,49 +1,45 @@
 # Technical specifications — XML Converter
 
-## Product and process model
+## Process and cancellation
 
-XML Converter is a foreground macOS application with a regular Dock/window identity. It is not a login item, launch agent, menu-bar-only app or daemon. Closing the last window quits the app. Before the app exits, active foreground work is cancelled and the app waits for its child processes and network tasks to stop.
+XML Converter is a normal foreground macOS application, not a login item, launch agent, menu-bar-only app, or daemon. Long operations run on worker queues to keep the window responsive. Each operation has a cancellation token; child processes, network tasks, hashing, copy loops, and XML parsing respond to cancellation. Temporary and partial outputs are cleaned up, and active work is cancelled when the app exits.
 
-Long-running UI actions run on worker queues only to keep the window responsive. Each action has a cancellable operation controller. Child `gzip`, `bzip2` and DSwiki indexer processes are terminated and awaited on cancellation. Downloads use cancellable URLSession tasks. XML parsers, file-copy loops, hashing loops and shard loops periodically check cancellation. Temporary and partial files are cleaned on exit/cancel; verified source archives and successful outputs are retained.
+## Converter formats
 
-The Converter tab handles plain XML, GZip XML and BZip2 XML. Compressed-to-compressed conversion always decodes through raw XML before encoding the destination. Validation checks both the compression stream and XML well-formedness. Comparison encodes temporary GZip/BZip2 outputs from one decoded XML input; reported time measures encoding, not the later checksum test.
+The Converter handles XML, TXT, Markdown (`.md`), JSON, HTML, CSV, and LOG payloads in plain form or wrapped as GZip (`.gz`), BZip2 (`.bz2`), or a single-file ZIP archive (`.zip`). The payload format is inferred from the filename and preserved during compression conversion. Codec changes use a temporary decoded bridge instead of nesting compressed files. GZip and BZip2 streams and ZIP archive contents are tested; XML is additionally parsed for well-formedness. Compression comparison reports byte sizes and encoding time for plain, GZip, BZip2, and ZIP outputs. Compatibility guidance is advisory and format-specific.
 
-The DSwiki Add-on is the only part that handles MediaWiki dump selection/merging. It supports local `.xml.bz2` archives and remote Wikimedia catalogue snapshots. Complete-dump mode retains the first root/siteinfo and combines ordered page elements without deduplication. Fragment mode concatenates ordered decompressed byte ranges and accepts the result only if it parses as one complete XML document. The indexer receives validated plain XML; generated database BZip2 streams are integrity-tested.
+The ZIP contract is deliberately limited to one safe top-level member. ZIP extraction rejects multi-member archives and path-bearing member names. The system `/usr/bin/zip`, `/usr/bin/unzip`, `/usr/bin/gzip`, and `/usr/bin/bzip2` tools perform container operations. The app does not silently rewrite a text document's content or transcode its character encoding.
 
-## Wikimedia catalogue and country resolution
+## DSwiki Add-on and merge modes
 
-All catalogue requests and dump downloads are rooted at `https://dumps.wikimedia.org/other/mediawiki_content_current/`. The official listing is arranged by `wiki_id`, then snapshot date, then `xml/bzip2`; it is not a country catalogue.[2] Wikimedia documents each wiki export as a per-wiki dataset and gives the `SHA256SUMS` location as `{dataset}/{wiki_id}/{date}/xml/bzip2/SHA256SUMS`.[1]
+MediaWiki-specific discovery, download, merging, and indexing live only in the DSwiki Add-on. Local inputs are non-empty `.xml.bz2` files with a common two-letter language prefix. **Individual** merges complete MediaWiki XML documents, preserving the first document's root/site information and appending page elements in the chosen order without deduplication. **Fragmented** reconstructs genuinely local byte-fragment inputs by ordered decompression/concatenation, then validates the complete XML document.
 
-The app's country selector uses a local country-to-language suggestion table. On selection, it searches the official root listing for matching `xxwiki` editions and checks dates newest-first. Because a wiki ID represents a language/project rather than a country, the user may edit the wiki ID, select another matched language edition, or enter one directly. Countries with several common language editions expose more than one suggestion. The selector is a convenience, not a claim that every country has one unique national Wikipedia.
+MWCFE exports are different: their compressed files are XML documents containing page-ID ranges, not raw byte pieces of one XML stream. MWCFE selection automatically chooses **Fragmented** for the user-facing workflow, but processing is routed to the XML parser-based page merger. The parser retains the first site's root and `<siteinfo>`, and emits pages from each selected range in listed order. It never concatenates MWCFE compressed bytes. The DSwiki indexer always receives validated plain XML, and all produced `articles.db*` streams are checked with BZip2 integrity tests.
 
-The application downloads the snapshot `SHA256SUMS` manifest before any archive. A missing manifest means the snapshot is not ready, so search proceeds to the next older listed date. The manifest supplies SHA-256 fingerprints and relative paths; the app only accepts safe `.xml.bz2` entries in that snapshot directory.[1] Each archive is streamed to a temporary file, then SHA-256 is computed incrementally and compared with the manifest before it is admitted to the merge. Any missing, malformed, unexpected-path or mismatched entry fails the remote operation; checksum-mismatched files are removed. The manifest is preserved beside the verified downloads in the DSwiki build folder.
+Wiki IDs map to DSwiki language codes only when the ID is exactly a supported two-letter ASCII prefix followed by `wiki`. For example, `frwiki` maps to `fr` after removing the suffix; the full identifier is not treated as a language prefix.
 
-The catalogue search presents the selected wiki ID, ready snapshot date, manifest availability and archive list. The user explicitly starts download/indexing; selecting a country alone never triggers a large download. Progress is reported per shard and by received bytes when the server reports a content length. Local files cannot be checked against a remote manifest; they are checked with the BZip2 stream/CRC test before merging.
+## MWCFE catalogue, verification, and local library
 
-## Merge, indexing and integrity
+All discovery and downloads use the official root `https://dumps.wikimedia.org/other/mediawiki_content_current/`. MWCFE directories are organized by wiki ID, snapshot date, and `xml/bzip2`; country selection supplies language suggestions, not a claim that each country has one national wiki.[2]
 
-Local inputs must be regular, non-empty `.xml.bz2` files with a shared two-letter language prefix. Complete-dump mode accepts one dump for direct indexing or multiple dumps for merging; fragment mode requires at least two pieces. Remote inputs inherit the language code from the resolved `xxwiki` ID. Complete MediaWiki documents are parsed incrementally to avoid holding large XML files in memory. Only the first dump's root attributes and siteinfo are emitted; page elements are emitted in the selected/listed order. Duplicate page IDs are not reconciled.
+The app fetches a ready snapshot manifest before exposing downloadable entries. Only safe `.xml.bz2` filenames listed in that snapshot's `SHA256SUMS` are accepted. Each selected file is streamed to a temporary file, hashed incrementally, compared with the manifest, and only then moved into the local library. The persistent library is under `~/Library/Application Support/XML Converter/MWCFE/<wiki-id>/<snapshot-date>/`; files retain their official names rather than order-number prefixes. The library explorer lists stored snapshots, provides a downloaded-only filter for country-search wiki suggestions, and supports deleting selected downloaded files.
 
-The add-on creates a fresh `dswiki-<language>-merged-build/` folder and never overwrites an existing build. The folder retains the original/verified archives, downloaded `SHA256SUMS` when remote, merged plain XML, copied indexer, output database and `automation.log`. Temporary per-shard XML and incomplete downloads are removed when work ends. Every `articles.db*` output must pass BZip2 integrity validation before success is shown.
+Before staging a library file for indexing, the add-on copies it into the new build folder and recomputes SHA-256 against the retained snapshot manifest. It then tests the BZip2 stream/CRC. A changed or corrupted library file cannot proceed to merging. Local user-provided files have no official checksum, so their BZip2 integrity is checked before merge.
 
-Disk preflight uses local input sizes where known. Remote file sizes are learned while downloading; users should allow substantial additional room for the downloaded archives, the merged XML, temporary processing and DSwiki index. Disk estimates are advisory, not a guarantee.
+## Storage, output, and app bundle
 
-## User-facing progress and cancellation
+Each DSwiki build is created in a new `dswiki-<language>-merged-build/` directory and never overwrites an existing build. The build preserves staged inputs, merged XML, the copied indexer, indexed database, and activity log; scratch files are removed. Disk preflight is advisory and allows substantial working room for downloads, merged XML, and indexed output.
 
-The Converter and DSwiki Add-on each show a phase/status badge, an indeterminate activity indicator for unknown-duration work, and a determinate bar for copy/download/known stage progress. Cancel requests are acknowledged as “Cancelling…”; controls stay locked until the worker and child process have stopped. A successful operation exposes its final output; a cancelled/failed build is not reported as complete. On last-window close or app termination, the same cancellation path runs and the app waits before exiting.
+`build_app.sh` compiles all `Sources/*.swift`, bundles the DSwiki indexer and GPL-3.0 license, and ad-hoc signs `XML Converter.app`. `README.md` and `TECH.md` stay at the project root and are not copied into the app bundle.
 
-## Build and bundle rules
+## Verification status
 
-`build_app.sh` compiles all `Sources/*.swift` files using the installed macOS Swift toolchain, writes the `XMLConverter` executable into `XML Converter.app`, bundles the indexer and its required GPL-3.0 license, and ad-hoc signs the bundle. Project documentation (`README.md` and `TECH.md`) is kept at the project root and is not copied into the `.app` bundle. The license file is retained in Resources for the bundled GPL-licensed indexer.
+The app type-checks and builds for ARM64 macOS. `codesign --verify --deep --strict` and Info.plist checks passed; `LSUIElement=false` and `LSBackgroundOnly=false`. Fixture-based smoke tests passed for TXT GZip/ZIP/BZip2 conversions and comparison, XML GZip-to-BZip2 bridge conversion and validation, `frwiki`/`enwiki` code mapping, SHA-256 match and mismatch handling (including removal of a mismatched copy), complete XML page-range merging, local raw-fragment reconstruction, and MWCFE library manifest scan/deletion. No live multi-gigabyte MWCFE archive was downloaded, and the live network download action has not been end-to-end exercised as part of these fixture tests.
 
-## Verification performed
-
-The app was rebuilt for ARM64 macOS; `codesign --verify --deep --strict` and app-bundle plist validation passed, with `LSUIElement=false` and `LSBackgroundOnly=false`. Local smoke tests exercised XML → BZip2 → GZip conversion, validation/comparison, complete-dump merge, ordered fragment reconstruction, local BZip2 corruption rejection, successful SHA-256 verification, checksum-mismatch rejection and partial-file removal, parser cancellation, and an isolated end-to-end local DSwiki staging/merge/index/CRC-check run. A live, read-only catalogue check resolved the French country suggestion to `frwiki`, discovered ready snapshot `2026-11-01`, and parsed its four manifest-listed XML shards. No large remote dump shard was downloaded during that check.
-
-## Official references
+## References
 
 [1]: https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports "MediaWiki Content File Exports"
-[2]: https://dumps.wikimedia.org/other/mediawiki_content_current/ "Current MediaWiki content dumps"
-[3]: https://dumps.wikimedia.org/other/mediawiki_content_current/frwiki/2026-11-01/xml/bzip2/ "Example ready current dump directory"
-[4]: https://dumps.wikimedia.org/other/mediawiki_content_current/frwiki/2026-11-01/xml/bzip2/SHA256SUMS "Example SHA256SUMS manifest"
-[5]: https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports/WikiId_Mappings "Wikimedia wiki ID mappings"
+[2]: https://dumps.wikimedia.org/other/mediawiki_content_current/ "Wikimedia Foundation current content exports"
+[3]: https://dumps.wikimedia.org/other/mediawiki_content_current/frwiki/2026-11-01/xml/bzip2/ "Example MWCFE snapshot directory"
+[4]: https://dumps.wikimedia.org/other/mediawiki_content_current/frwiki/2026-11-01/xml/bzip2/SHA256SUMS "Example snapshot SHA256SUMS manifest"
+[5]: https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports/WikiId_Mappings "Wikimedia Foundation wiki ID mappings"

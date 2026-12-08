@@ -28,7 +28,7 @@ enum CompressionFormat: String, CaseIterable, Identifiable {
         switch self {
         case .xml: return "Broadest interoperability; uncompressed and largest. Also the safe bridge between codecs."
         case .gzip: return "Fast and broadly supported; check whether the receiving tool accepts compressed XML streams."
-        case .bzip2: return "Often smaller than GZip but slower. The DSwiki Add-on decodes .xml.bz2 inputs before indexing."
+        case .bzip2: return "Often smaller than GZip but slower; check whether the receiving tool accepts BZip2 streams."
         }
     }
 
