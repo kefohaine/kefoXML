@@ -1,23 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP="$ROOT/XML Converter.app"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONTENTS="$ROOT/Contents"
 MODULE_CACHE="$ROOT/.build/ModuleCache"
-APP_INFO_SOURCE="$ROOT/AppInfo.plist"
-APP_INFO_BUNDLE="$APP/Contents/Info.plist"
-INDEXER_SOURCE="$ROOT/Resources/indexer"
-LICENSE_SOURCE="$ROOT/Resources/GPL-3.0.txt"
-INDEXER_BUNDLE="$APP/Contents/Resources/indexer"
-LICENSE_BUNDLE="$APP/Contents/Resources/GPL-3.0.txt"
+INFO_PLIST="$CONTENTS/Info.plist"
+ICON_SOURCE="$CONTENTS/Resources/AppIcon.icns"
+INDEXER_SOURCE="$CONTENTS/Resources/indexer"
+LICENSE_SOURCE="$CONTENTS/Resources/GPL-3.0.txt"
+OUTPUT_BINARY="$CONTENTS/MacOS/XMLConverter"
 ARCH="$(uname -m)"
-ICON_SOURCE="$ROOT/AppIcon.icns"
-ICON_BUNDLE="$APP/Contents/Resources/AppIcon.icns"
 
 if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
   echo "Unsupported build architecture: $ARCH" >&2
   exit 1
 fi
+
 SOURCES=()
 while IFS= read -r -d '' source; do
   SOURCES+=("$source")
@@ -27,14 +25,14 @@ if [[ ${#SOURCES[@]} -eq 0 ]]; then
   exit 1
 fi
 
-for input in "$APP_INFO_SOURCE" "$ICON_SOURCE" "$LICENSE_SOURCE"; do
+for input in "$INFO_PLIST" "$ICON_SOURCE" "$LICENSE_SOURCE"; do
   if [[ ! -f "$input" ]]; then
-    echo "Missing raw project build input: $input" >&2
+    echo "Missing raw Contents input: $input" >&2
     exit 1
   fi
 done
 if [[ ! -x "$INDEXER_SOURCE" ]]; then
-  echo "Missing executable raw project DSwiki indexer: $INDEXER_SOURCE" >&2
+  echo "Missing executable raw Contents indexer: $INDEXER_SOURCE" >&2
   exit 1
 fi
 INDEXER_ARCHS="$(lipo -archs "$INDEXER_SOURCE")"
@@ -43,13 +41,9 @@ if [[ " $INDEXER_ARCHS " != *" $ARCH "* ]]; then
   exit 1
 fi
 
-mkdir -p "$MODULE_CACHE" "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$APP_INFO_SOURCE" "$APP_INFO_BUNDLE"
-cp "$ICON_SOURCE" "$ICON_BUNDLE"
-cp "$INDEXER_SOURCE" "$INDEXER_BUNDLE"
-cp "$LICENSE_SOURCE" "$LICENSE_BUNDLE"
-chmod 755 "$INDEXER_BUNDLE"
-rm -f "$APP/Contents/MacOS/DSwikiBuilder"
+# A new compile invalidates any signature mirrored from a prior manual release.
+rm -rf "$CONTENTS/_CodeSignature"
+mkdir -p "$MODULE_CACHE" "$CONTENTS/MacOS" "$CONTENTS/Resources"
 
 swiftc \
   -parse-as-library \
@@ -61,9 +55,8 @@ swiftc \
   -framework AppKit \
   -framework UniformTypeIdentifiers \
   "${SOURCES[@]}" \
-  -o "$APP/Contents/MacOS/XMLConverter"
+  -o "$OUTPUT_BINARY"
 
-plutil -lint "$APP/Contents/Info.plist"
-codesign --force --deep --sign - "$APP"
-echo "Built: $APP"
-file "$APP/Contents/MacOS/XMLConverter"
+plutil -lint "$INFO_PLIST"
+file "$OUTPUT_BINARY"
+echo "Compiled raw app Contents: $CONTENTS"

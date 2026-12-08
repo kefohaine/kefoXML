@@ -14,12 +14,20 @@ Merge modes are **Individual** for complete local dumps and **Fragmented** for o
 
 ## Build
 
-From this folder, run:
+The root-level `Contents/` directory is the canonical app-content tree and mirrors the structure used by the macOS bundle: `Info.plist`, `MacOS/`, and `Resources/` (icon, DSwiki indexer, and license). Swift sources remain in `Sources/`.
+
+For an ordinary compile, run:
 
 ```sh
 ./build_app.sh
 ```
 
-The script builds from raw files in this project: `Sources/*.swift`, `AppInfo.plist`, `AppIcon.icns`, and `Resources/indexer` with `Resources/GPL-3.0.txt`. It assembles and ad-hoc signs `XML Converter.app`; no prebuilt app bundle or adjacent DSwiki project is used as a build input. `README.md` and `TECH.md` remain in the project folder, outside the app bundle.
+This compiles `Sources/*.swift` into `Contents/MacOS/XMLConverter`; it does not create or read `XML Converter.app`. To manually prepare a release bundle, run:
+
+```sh
+./package_release.sh
+```
+
+That explicit release step copies the root `Contents/` tree into `XML Converter.app` and ad-hoc signs it. The `.app` bundle is ignored and untracked; no source, build, or documentation file depends on it. `README.md` and `TECH.md` remain at the project root and outside the app bundle.
 
 For implementation details and verification, see [TECH.md](TECH.md).
