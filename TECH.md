@@ -30,7 +30,7 @@ Before staging a library file for indexing, the add-on copies it into the new bu
 
 Each DSwiki build is created in a new `dswiki-<language>-merged-build/` directory and never overwrites an existing build. The build preserves staged inputs, merged XML, the copied indexer, indexed database, and activity log; scratch files are removed. Disk preflight is advisory and allows substantial working room for downloads, merged XML, and indexed output.
 
-`build_app.sh` compiles all `Sources/*.swift`, bundles the DSwiki indexer and GPL-3.0 license, and ad-hoc signs `XML Converter.app`. `README.md` and `TECH.md` stay at the project root and are not copied into the app bundle.
+`build_app.sh` compiles all `Sources/*.swift` and assembles the app from the project-local raw inputs `AppInfo.plist`, `AppIcon.icns`, `Resources/indexer`, and `Resources/GPL-3.0.txt`. It verifies that the indexer supports the host architecture, copies the resources into the output bundle, and ad-hoc signs `XML Converter.app`. It does not read a prebuilt `.app` or a neighboring DSwiki project. `README.md` and `TECH.md` stay at the project root and are not copied into the app bundle.
 
 ## Verification status
 

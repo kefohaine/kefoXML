@@ -20,6 +20,6 @@ From this folder, run:
 ./build_app.sh
 ```
 
-The script compiles the Swift sources with the installed macOS toolchain, bundles the DSwiki indexer and its GPL-3.0 license, and ad-hoc signs `XML Converter.app`. It uses adjacent DSwiki build resources when available, or retains the bundled indexer/license fallback. `README.md` and `TECH.md` remain in the project folder, outside the app bundle.
+The script builds from raw files in this project: `Sources/*.swift`, `AppInfo.plist`, `AppIcon.icns`, and `Resources/indexer` with `Resources/GPL-3.0.txt`. It assembles and ad-hoc signs `XML Converter.app`; no prebuilt app bundle or adjacent DSwiki project is used as a build input. `README.md` and `TECH.md` remain in the project folder, outside the app bundle.
 
 For implementation details and verification, see [TECH.md](TECH.md).
