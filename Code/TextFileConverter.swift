@@ -122,26 +122,26 @@ enum TextFileConverter {
     ) throws {
         try cancellation?.check()
         guard let input = DetectedTextFile.detect(source) else {
-            throw XMLConverterError.message("Choose an .xml, .txt, .md, .json, .html, .csv, or .log file, optionally compressed with .gz, .bz2, or .zip.")
+            throw KefoXMLError.message("Choose an .xml, .txt, .md, .json, .html, .csv, or .log file, optionally compressed with .gz, .bz2, or .zip.")
         }
         guard source.standardizedFileURL != destination.standardizedFileURL else {
-            throw XMLConverterError.message("Choose a different output path so the original is preserved.")
+            throw KefoXMLError.message("Choose a different output path so the original is preserved.")
         }
-        guard XMLConverterEngine.fileSize(source) > 0 else {
-            throw XMLConverterError.message("The selected file is empty.")
+        guard KefoXMLEngine.fileSize(source) > 0 else {
+            throw KefoXMLError.message("The selected file is empty.")
         }
         let manager = FileManager.default
         guard !manager.fileExists(atPath: destination.path) else {
-            throw XMLConverterError.message("The output file already exists. Choose a new name to avoid overwriting it.")
+            throw KefoXMLError.message("The output file already exists. Choose a new name to avoid overwriting it.")
         }
-        let working = try XMLConverterEngine.makeTemporaryDirectory(near: destination.deletingLastPathComponent())
+        let working = try KefoXMLEngine.makeTemporaryDirectory(near: destination.deletingLastPathComponent())
         defer { try? manager.removeItem(at: working) }
         let candidate = working.appendingPathComponent(input.baseName + "." + input.documentType.fileExtension + targetCodec.filenameSuffix)
 
         if input.codec == targetCodec {
             onStatus("Checking existing \(input.codec.title)…")
             try validateCompressed(source, documentType: input.documentType, codec: input.codec, onOutput: onOutput, cancellation: cancellation)
-            try XMLConverterEngine.copyFile(source, to: candidate, cancellation: cancellation, onProgress: onProgress)
+            try KefoXMLEngine.copyFile(source, to: candidate, cancellation: cancellation, onProgress: onProgress)
         } else {
             let payload: URL
             if input.codec == .plain {
@@ -155,7 +155,7 @@ enum TextFileConverter {
             }
             if targetCodec == .plain {
                 onStatus("Writing uncompressed file…")
-                try XMLConverterEngine.copyFile(payload, to: candidate, cancellation: cancellation, onProgress: onProgress)
+                try KefoXMLEngine.copyFile(payload, to: candidate, cancellation: cancellation, onProgress: onProgress)
             } else {
                 onStatus("Compressing as \(targetCodec.title)…")
                 onProgress(nil)
@@ -168,7 +168,7 @@ enum TextFileConverter {
         try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try manager.moveItem(at: candidate, to: destination)
         onProgress(1)
-        onStatus("Complete: \(XMLConverterEngine.byteString(XMLConverterEngine.fileSize(destination))) written.")
+        onStatus("Complete: \(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(destination))) written.")
     }
 
     static func compare(
@@ -180,9 +180,9 @@ enum TextFileConverter {
     ) throws -> [TextCompressionComparison] {
         try cancellation?.check()
         guard let input = DetectedTextFile.detect(source) else {
-            throw XMLConverterError.message("Choose a supported text or XML file.")
+            throw KefoXMLError.message("Choose a supported text or XML file.")
         }
-        let working = try XMLConverterEngine.makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
+        let working = try KefoXMLEngine.makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
         defer { try? FileManager.default.removeItem(at: working) }
         let payload: URL
         if input.codec == .plain {
@@ -194,8 +194,8 @@ enum TextFileConverter {
             try decompress(source, documentType: input.documentType, codec: input.codec, to: payload, onOutput: onOutput, cancellation: cancellation)
         }
         try validatePayload(payload, documentType: input.documentType, cancellation: cancellation)
-        let originalBytes = XMLConverterEngine.fileSize(payload)
-        guard originalBytes > 0 else { throw XMLConverterError.message("The file is empty.") }
+        let originalBytes = KefoXMLEngine.fileSize(payload)
+        guard originalBytes > 0 else { throw KefoXMLError.message("The file is empty.") }
         var results = [TextCompressionComparison(format: .plain, bytes: originalBytes, elapsedSeconds: 0)]
         let codecs: [ConverterCodec] = [.gzip, .bzip2, .zip]
         onProgress(0)
@@ -207,7 +207,7 @@ enum TextFileConverter {
             try compress(payload, codec: codec, to: output, onOutput: onOutput, cancellation: cancellation)
             let elapsed = Date().timeIntervalSince(start)
             try validateCompressed(output, documentType: input.documentType, codec: codec, onOutput: onOutput, cancellation: cancellation)
-            results.append(TextCompressionComparison(format: codec, bytes: XMLConverterEngine.fileSize(output), elapsedSeconds: elapsed))
+            results.append(TextCompressionComparison(format: codec, bytes: KefoXMLEngine.fileSize(output), elapsedSeconds: elapsed))
             onProgress(Double(results.count - 1) / Double(codecs.count))
         }
         return results
@@ -222,16 +222,16 @@ enum TextFileConverter {
     ) throws -> String {
         try cancellation?.check()
         guard let input = DetectedTextFile.detect(source) else {
-            throw XMLConverterError.message("Choose a supported text or XML file.")
+            throw KefoXMLError.message("Choose a supported text or XML file.")
         }
-        guard XMLConverterEngine.fileSize(source) > 0 else { throw XMLConverterError.message("The selected file is empty.") }
+        guard KefoXMLEngine.fileSize(source) > 0 else { throw KefoXMLError.message("The selected file is empty.") }
         try validateCompressed(source, documentType: input.documentType, codec: input.codec, onOutput: onOutput, cancellation: cancellation)
         let payload: URL
         var temporaryDirectory: URL?
         if input.codec == .plain {
             payload = source
         } else {
-            let directory = try XMLConverterEngine.makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
+            let directory = try KefoXMLEngine.makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
             temporaryDirectory = directory
             payload = directory.appendingPathComponent("check.\(input.documentType.fileExtension)")
             onStatus("Checking compressed file…")
@@ -241,14 +241,14 @@ enum TextFileConverter {
         try validatePayload(payload, documentType: input.documentType, cancellation: cancellation)
         onProgress(1)
         let label = input.documentType == .xml ? "Well-formed XML" : "\(input.documentType.title) file"
-        return "\(label); \(input.codec == .plain ? "no compression" : "\(input.codec.title) stream intact"); \(XMLConverterEngine.byteString(XMLConverterEngine.fileSize(payload))) decoded."
+        return "\(label); \(input.codec == .plain ? "no compression" : "\(input.codec.title) stream intact"); \(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(payload))) decoded."
     }
 
     private static func validatePayload(_ file: URL, documentType: TextDocumentType, cancellation: OperationCancellation?) throws {
         try cancellation?.check()
-        guard XMLConverterEngine.fileSize(file) > 0 else { throw XMLConverterError.message("The decoded file is empty.") }
+        guard KefoXMLEngine.fileSize(file) > 0 else { throw KefoXMLError.message("The decoded file is empty.") }
         if documentType == .xml {
-            try XMLConverterEngine.validateXMLFile(file, cancellation: cancellation)
+            try KefoXMLEngine.validateXMLFile(file, cancellation: cancellation)
         }
     }
 
@@ -281,16 +281,16 @@ enum TextFileConverter {
     ) throws {
         try cancellation?.check()
         guard let executable = codec.executableURL, codec != .plain else {
-            throw XMLConverterError.message("The file is already uncompressed.")
+            throw KefoXMLError.message("The file is already uncompressed.")
         }
         let manager = FileManager.default
         guard manager.createFile(atPath: destination.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create temporary output: \(destination.path)")
+            throw KefoXMLError.message("Could not create temporary output: \(destination.path)")
         }
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
         switch codec {
-        case .plain: throw XMLConverterError.message("The file is already uncompressed.")
+        case .plain: throw KefoXMLError.message("The file is already uncompressed.")
         case .gzip, .bzip2:
             try ProcessRunner.run(executableURL: executable, arguments: ["-dc", source.path], stdoutFile: handle, cancellation: cancellation, onOutput: onOutput)
         case .zip:
@@ -309,7 +309,7 @@ enum TextFileConverter {
     ) throws {
         try cancellation?.check()
         guard let executable = codec.executableURL, codec != .plain else {
-            throw XMLConverterError.message("Choose a compression format.")
+            throw KefoXMLError.message("Choose a compression format.")
         }
         switch codec {
         case .plain: return
@@ -333,7 +333,7 @@ enum TextFileConverter {
 
     private static func createOutput(_ url: URL) throws -> FileHandle {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create compressed output: \(url.path)")
+            throw KefoXMLError.message("Could not create compressed output: \(url.path)")
         }
         return try FileHandle(forWritingTo: url)
     }
@@ -360,7 +360,7 @@ enum TextFileConverter {
               !entry.isEmpty, !entry.contains("/"), !entry.contains("\\"),
               entry != ".", entry != "..",
               URL(fileURLWithPath: entry).pathExtension.lowercased() == documentType.fileExtension else {
-            throw XMLConverterError.message("ZIP input must contain exactly one safe \(documentType.title) file.")
+            throw KefoXMLError.message("ZIP input must contain exactly one safe \(documentType.title) file.")
         }
         return entry
     }

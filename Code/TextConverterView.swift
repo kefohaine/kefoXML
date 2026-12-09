@@ -9,7 +9,7 @@ struct ConverterTab: View {
             HStack(spacing: 10) {
                 Image(systemName: "doc.zipper").font(.system(size: 30)).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("XML Converter").font(.title2.bold())
+                    Text("kefoXML").font(.title2.bold())
                     Text("Convert and compare compression for XML and common text files.").foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -56,7 +56,7 @@ struct ConverterTab: View {
                         ForEach(results) { result in
                             HStack {
                                 Text(result.format.title).frame(width: 150, alignment: .leading)
-                                Text(XMLConverterEngine.byteString(result.bytes)).font(.system(.caption, design: .monospaced)).frame(width: 100, alignment: .trailing)
+                                Text(KefoXMLEngine.byteString(result.bytes)).font(.system(.caption, design: .monospaced)).frame(width: 100, alignment: .trailing)
                                 Text(comparisonText(result, rawBytes: originalBytes)).frame(width: 105, alignment: .trailing)
                                 Text(result.elapsedSeconds > 0 ? String(format: "%.2f s", result.elapsedSeconds) : "baseline").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 Spacer()
@@ -75,7 +75,7 @@ struct ConverterTab: View {
             .background(Color(nsColor: .textBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2))).frame(minHeight: 130)
         }
-        .alert("XML Converter", isPresented: $model.showError) {
+        .alert("kefoXML", isPresented: $model.showError) {
             Button("OK", role: .cancel) { }
         } message: { Text(model.errorMessage) }
     }

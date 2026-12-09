@@ -3,8 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-struct XMLConverterApp: App {
-    @NSApplicationDelegateAdaptor(XMLConverterAppDelegate.self) private var appDelegate
+struct KefoXMLApp: App {
+    @NSApplicationDelegateAdaptor(KefoXMLAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
@@ -72,7 +72,7 @@ struct OperationProgress: View {
     }
 }
 
-private struct LegacyXMLConverterTab: View {
+private struct LegacyKefoXMLTab: View {
     @ObservedObject var model: ConverterModel
 
     var body: some View {
@@ -82,7 +82,7 @@ private struct LegacyXMLConverterTab: View {
                     .font(.system(size: 34, weight: .medium))
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("XML Converter").font(.title2.bold())
+                    Text("kefoXML").font(.title2.bold())
                     Text("Convert, validate and compare plain XML, GZip and BZip2 streams.")
                         .foregroundStyle(.secondary)
                 }
@@ -166,7 +166,7 @@ private struct LegacyXMLConverterTab: View {
                         ForEach(results) { result in
                             HStack {
                                 Text(result.format.title).frame(width: 180, alignment: .leading)
-                                Text(XMLConverterEngine.byteString(result.bytes))
+                                Text(KefoXMLEngine.byteString(result.bytes))
                                     .font(.system(.body, design: .monospaced))
                                     .frame(width: 115, alignment: .trailing)
                                 Text(comparisonText(result, rawBytes: rawBytes))
@@ -209,7 +209,7 @@ private struct LegacyXMLConverterTab: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .alert("XML Converter", isPresented: $model.showError) {
+        .alert("kefoXML", isPresented: $model.showError) {
             Button("OK", role: .cancel) { }
         } message: { Text(model.errorMessage) }
     }
@@ -568,7 +568,7 @@ final class ConverterModel: ObservableObject {
         let (id, token, registry) = begin("Converting…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try XMLConverterEngine.convert(
+                try KefoXMLEngine.convert(
                     source: sourceURL, destination: destinationURL, targetFormat: format,
                     onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
                     onOutput: { text in DispatchQueue.main.async { self?.append(text, id: id) } },
@@ -585,7 +585,7 @@ final class ConverterModel: ObservableObject {
         let (id, token, registry) = begin("Validating…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let result = try XMLConverterEngine.validateXML(
+                let result = try KefoXMLEngine.validateXML(
                     source: sourceURL,
                     onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
                     onOutput: { text in DispatchQueue.main.async { self?.append(text, id: id) } },
@@ -603,7 +603,7 @@ final class ConverterModel: ObservableObject {
         comparison = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let result = try XMLConverterEngine.compare(
+                let result = try KefoXMLEngine.compare(
                     source: sourceURL,
                     onStatus: { value in DispatchQueue.main.async { self?.setStatus(value, id: id) } },
                     onOutput: { text in DispatchQueue.main.async { self?.append(text, id: id) } },
@@ -647,7 +647,7 @@ final class ConverterModel: ObservableObject {
         showError = false
         errorMessage = ""
         status = value
-        logText = "XML Converter operation started.\n"
+        logText = "kefoXML operation started.\n"
         return (operationID, token, registry)
     }
 
@@ -677,7 +677,7 @@ final class ConverterModel: ObservableObject {
         progress = nil
         cancellation = nil
         registryID = nil
-        if error is XMLConverterError, case XMLConverterError.cancelled = error {
+        if error is KefoXMLError, case KefoXMLError.cancelled = error {
             status = "Cancelled"
             append("\nOperation cancelled. Temporary output was removed.\n", id: id)
         } else {
@@ -813,7 +813,7 @@ final class DSwikiAddonModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let ids = try WikimediaCatalog.searchCountry(selectedCountry, cancellation: token)
-                guard !token.isCancelled else { throw XMLConverterError.cancelled }
+                guard !token.isCancelled else { throw KefoXMLError.cancelled }
                 var candidates = ids
                 if !fallbackWikiID.isEmpty && !candidates.contains(fallbackWikiID) { candidates.append(fallbackWikiID) }
                 var chosen = ""
@@ -825,12 +825,12 @@ final class DSwikiAddonModel: ObservableObject {
                         chosen = candidate
                         break
                     } catch {
-                        if token.isCancelled { throw XMLConverterError.cancelled }
+                        if token.isCancelled { throw KefoXMLError.cancelled }
                         lastError = error
                     }
                 }
                 if found == nil, !candidates.isEmpty {
-                    throw lastError ?? XMLConverterError.message("No ready snapshot was found for the matching wiki IDs.")
+                    throw lastError ?? KefoXMLError.message("No ready snapshot was found for the matching wiki IDs.")
                 }
                 DispatchQueue.main.async {
                     guard let self, self.operationID == id else { ForegroundTaskRegistry.finish(registry); return }
@@ -1078,7 +1078,7 @@ final class DSwikiAddonModel: ObservableObject {
         operationIsBuild = false
         progress = nil
         cancellation = nil
-        if error is XMLConverterError, case XMLConverterError.cancelled = error {
+        if error is KefoXMLError, case KefoXMLError.cancelled = error {
             status = "Cancelled"
             detail = "The operation stopped; incomplete temporary files were removed."
             append("\nOperation cancelled.\n", id: id)
@@ -1261,7 +1261,7 @@ final class TextConverterModel: ObservableObject {
         isBusy = false
         progress = nil
         cancellation = nil
-        if error is XMLConverterError, case XMLConverterError.cancelled = error {
+        if error is KefoXMLError, case KefoXMLError.cancelled = error {
             status = "Cancelled"
             append("\nOperation cancelled; temporary files were removed.\n", id: id)
         } else {

@@ -1,10 +1,10 @@
-# XML Converter for macOS
+# kefoXML for macOS
 
-A native macOS utility for converting and validating text-file compression, with a separate DSwiki add-on for preparing offline dictionaries. The app runs as a foreground windowed application and shows cancellable progress for long-running work.
+A native macOS utility for converting and validating text-file compression, with a separate DSwiki add-on for preparing offline dictionaries. The app remains a foreground windowed application and shows cancellable progress for long-running work.
 
 ## Converter
 
-Convert XML, TXT, Markdown, JSON, HTML, CSV, and LOG files between uncompressed, GZip, BZip2, and single-file ZIP containers. Compressed-to-compressed conversions use a temporary uncompressed bridge; archives are never nested. Validate compression integrity (and XML well-formedness for XML), compare output sizes and compression times, and review compatibility notes.
+Convert XML, TXT, Markdown, JSON, HTML, CSV, and LOG files between uncompressed, GZip, BZip2, and single-file ZIP containers. Compressed-to-compressed conversions use a temporary uncompressed XML or text bridge; archives are never nested. Validate compression integrity (and XML well-formedness for XML), compare output sizes and compression times, and review compatibility notes.
 
 ## DSwiki Add-on
 
@@ -12,22 +12,16 @@ Use local `.xml.bz2` inputs or browse Wikimedia Foundation's **MediaWiki Content
 
 Merge modes are **Individual** for complete local dumps and **Fragmented** for ordered local XML fragments. MWCFE files are page-range XML documents, so the add-on merges their page elements with an XML parser; it does not concatenate archive bytes. The indexed output is built from validated plain XML, and generated BZip2 database streams are integrity-tested.
 
-## Build
+## Repository layout and build
 
-The root-level `Contents/` directory is the canonical app-content tree and mirrors the structure used by the macOS bundle: `Info.plist`, `MacOS/`, and `Resources/` (icon, DSwiki indexer, and license). Swift sources remain in `Sources/`.
+Swift sources are in `Code/`. Raw app inputs are in root `Resources/`: `Info.plist`, `AppIcon.icns`, and the DSwiki add-on files under `Resources/Add-ons/DSwiki/` (`dwiki-indexer-port` and its license). There is no root `Contents/` tree; the generated app has its own `kefoXML.app/Contents/` structure.
 
-For an ordinary compile, run:
-
-```sh
-./build_app.sh
-```
-
-This compiles `Sources/*.swift` into `Contents/MacOS/XMLConverter`; it does not create or read `XML Converter.app`. To manually prepare a release bundle, run:
+Run the single build-and-release command:
 
 ```sh
-./package_release.sh
+./build.sh
 ```
 
-That explicit release step copies the root `Contents/` tree into `XML Converter.app` and ad-hoc signs it. The `.app` bundle is ignored and untracked; no source, build, or documentation file depends on it. `README.md` and `TECH.md` remain at the project root and outside the app bundle.
+`build.sh` creates and builds `kefoXML.app` directly: it copies the raw app inputs into the bundle and compiles `Code/*.swift` straight to `kefoXML.app/Contents/MacOS/kefoXML`. It uses the root `.build/` directory only for Swift's compiler cache, then removes that cache after signing; it also removes stale root `MacOS/` and `_CodeSignature/` paths on exit. The app bundle's internal `Contents/_CodeSignature` is retained. The generated `.app` is ignored and untracked, and is only a manual release artifact—not an input required by the project. `README.md` and `TECH.md` remain separate at the repository root and are not copied into the app.
 
 For implementation details and verification, see [TECH.md](TECH.md).

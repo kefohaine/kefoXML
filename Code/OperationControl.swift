@@ -14,7 +14,7 @@ final class OperationCancellation: @unchecked Sendable {
     }
 
     func check() throws {
-        if isCancelled { throw XMLConverterError.cancelled }
+        if isCancelled { throw KefoXMLError.cancelled }
     }
 
     func cancel() {
@@ -91,7 +91,7 @@ enum ForegroundTaskRegistry {
     static func waitForIdle() { group.wait() }
 }
 
-final class XMLConverterAppDelegate: NSObject, NSApplicationDelegate {
+final class KefoXMLAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
     }

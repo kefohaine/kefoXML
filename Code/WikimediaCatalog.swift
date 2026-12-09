@@ -47,7 +47,7 @@ enum WikimediaCatalog {
     static var libraryRootURL: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return support.appendingPathComponent("XML Converter/MWCFE", isDirectory: true)
+        return support.appendingPathComponent("kefoXML/MWCFE", isDirectory: true)
     }
 
     static func storedSnapshots(root: URL = libraryRootURL) throws -> [WikimediaDumpSnapshot] {
@@ -67,7 +67,7 @@ enum WikimediaCatalog {
                       let listedFiles = try? parseManifest(text) else { continue }
                 let downloadedFiles = listedFiles.filter { entry in
                     let url = dateFolder.appendingPathComponent(entry.fileName)
-                    return manager.fileExists(atPath: url.path) && XMLConverterEngine.fileSize(url) > 0
+                    return manager.fileExists(atPath: url.path) && KefoXMLEngine.fileSize(url) > 0
                 }
                 guard !downloadedFiles.isEmpty else { continue }
                 snapshots.append(WikimediaDumpSnapshot(
@@ -367,7 +367,7 @@ enum WikimediaCatalog {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 90
-        request.setValue("XMLConverter/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("kefoXML/1.0", forHTTPHeaderField: "User-Agent")
         let box = HTTPDataBox()
         let semaphore = DispatchSemaphore(value: 0)
         let task = URLSession.shared.dataTask(with: request) { data, response, error in
@@ -405,7 +405,7 @@ enum WikimediaCatalog {
         var request = URLRequest(url: source)
         request.httpMethod = "GET"
         request.timeoutInterval = 3600
-        request.setValue("XMLConverter/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("kefoXML/1.0", forHTTPHeaderField: "User-Agent")
         let delegate = FileDownloadDelegate(destination: destination, onProgress: onProgress)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1

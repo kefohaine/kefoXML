@@ -1,6 +1,4 @@
 .DS_Store
 *.dSYM/
 .build/
-/XML Converter.app/
-/Contents/MacOS/XMLConverter
-/Contents/_CodeSignature/
+/kefoXML.app/

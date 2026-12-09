@@ -10,12 +10,12 @@ enum MediaWikiXMLMerger {
         onOutput: @escaping (String) -> Void
     ) throws -> Int {
         guard !archives.isEmpty else {
-            throw XMLConverterError.message("Choose at least one complete MediaWiki XML dump to index.")
+            throw KefoXMLError.message("Choose at least one complete MediaWiki XML dump to index.")
         }
         let manager = FileManager.default
         let temporaryURL = outputURL.appendingPathExtension("partial-\(UUID().uuidString)")
         guard manager.createFile(atPath: temporaryURL.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create merged XML output: \(temporaryURL.path)")
+            throw KefoXMLError.message("Could not create merged XML output: \(temporaryURL.path)")
         }
         defer { try? manager.removeItem(at: temporaryURL) }
         let handle = try FileHandle(forWritingTo: temporaryURL)
@@ -26,9 +26,9 @@ enum MediaWikiXMLMerger {
                 onProgress("Decoding and merging dump \(index + 1) of \(archives.count): \(archiveURL.lastPathComponent)")
                 let documentURL = workingDirectory.appendingPathComponent("complete-dump-\(index + 1).xml")
                 do {
-                    try XMLConverterEngine.decompress(archiveURL, format: .bzip2, to: documentURL, onOutput: onOutput, cancellation: cancellation)
+                    try KefoXMLEngine.decompress(archiveURL, format: .bzip2, to: documentURL, onOutput: onOutput, cancellation: cancellation)
                     guard let parser = XMLParser(contentsOf: documentURL) else {
-                        throw XMLConverterError.message("Could not open XML input: \(archiveURL.lastPathComponent)")
+                        throw KefoXMLError.message("Could not open XML input: \(archiveURL.lastPathComponent)")
                     }
                     parser.shouldResolveExternalEntities = false
                     let delegate = MediaWikiDocumentEmitter(context: context, documentIndex: index, cancellation: cancellation)
@@ -37,10 +37,10 @@ enum MediaWikiXMLMerger {
                     try cancellation.check()
                     if let error = context.error ?? delegate.error { throw error }
                     guard parsed else {
-                        throw XMLConverterError.message("\(archiveURL.lastPathComponent) is not a complete, well-formed MediaWiki XML document: \(parser.parserError?.localizedDescription ?? "parse failed")")
+                        throw KefoXMLError.message("\(archiveURL.lastPathComponent) is not a complete, well-formed MediaWiki XML document: \(parser.parserError?.localizedDescription ?? "parse failed")")
                     }
                     guard delegate.sawRoot else {
-                        throw XMLConverterError.message("\(archiveURL.lastPathComponent) has no <mediawiki> root element.")
+                        throw KefoXMLError.message("\(archiveURL.lastPathComponent) has no <mediawiki> root element.")
                     }
                 } catch {
                     try? manager.removeItem(at: documentURL)
@@ -51,15 +51,15 @@ enum MediaWikiXMLMerger {
             }
             try cancellation.check()
             guard context.wroteSiteInfo else {
-                throw XMLConverterError.message("The first dump has no <siteinfo> element.")
+                throw KefoXMLError.message("The first dump has no <siteinfo> element.")
             }
             guard context.pageCount > 0 else {
-                throw XMLConverterError.message("The selected dump(s) contain no <page> elements.")
+                throw KefoXMLError.message("The selected dump(s) contain no <page> elements.")
             }
             try context.write("</mediawiki>\n")
             try handle.synchronize()
             try handle.close()
-            try XMLConverterEngine.validateXMLFile(temporaryURL, cancellation: cancellation)
+            try KefoXMLEngine.validateXMLFile(temporaryURL, cancellation: cancellation)
             try cancellation.check()
             try manager.moveItem(at: temporaryURL, to: outputURL)
             onOutput("Merged \(context.pageCount) page elements into one XML document.\n")
@@ -79,12 +79,12 @@ enum MediaWikiXMLMerger {
         onOutput: @escaping (String) -> Void
     ) throws {
         guard archives.count >= 2 else {
-            throw XMLConverterError.message("Choose at least two ordered XML fragment archives.")
+            throw KefoXMLError.message("Choose at least two ordered XML fragment archives.")
         }
         let manager = FileManager.default
         let temporaryURL = outputURL.appendingPathExtension("partial-\(UUID().uuidString)")
         guard manager.createFile(atPath: temporaryURL.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create merged XML output: \(temporaryURL.path)")
+            throw KefoXMLError.message("Could not create merged XML output: \(temporaryURL.path)")
         }
         defer { try? manager.removeItem(at: temporaryURL) }
         let mergedHandle = try FileHandle(forWritingTo: temporaryURL)
@@ -94,7 +94,7 @@ enum MediaWikiXMLMerger {
                 onProgress("Appending XML fragment \(index + 1) of \(archives.count): \(archiveURL.lastPathComponent)")
                 let fragmentURL = workingDirectory.appendingPathComponent("fragment-\(index + 1).xml")
                 do {
-                    try XMLConverterEngine.decompress(archiveURL, format: .bzip2, to: fragmentURL, onOutput: onOutput, cancellation: cancellation)
+                    try KefoXMLEngine.decompress(archiveURL, format: .bzip2, to: fragmentURL, onOutput: onOutput, cancellation: cancellation)
                     let fragmentHandle = try FileHandle(forReadingFrom: fragmentURL)
                     defer { try? fragmentHandle.close() }
                     while let chunk = try fragmentHandle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
@@ -111,7 +111,7 @@ enum MediaWikiXMLMerger {
             try mergedHandle.synchronize()
             try mergedHandle.close()
             onProgress("Checking merged XML structure…")
-            try XMLConverterEngine.validateXMLFile(temporaryURL, cancellation: cancellation)
+            try KefoXMLEngine.validateXMLFile(temporaryURL, cancellation: cancellation)
             try cancellation.check()
             try manager.moveItem(at: temporaryURL, to: outputURL)
             onOutput("Ordered XML fragments concatenated and validated.\n")
@@ -195,7 +195,7 @@ private final class MediaWikiDocumentEmitter: NSObject, XMLParserDelegate {
         do {
             if depth == 1 {
                 guard elementName.lowercased() == "mediawiki" else {
-                    throw XMLConverterError.message("Expected a <mediawiki> root element, found <\(elementName)>.")
+                    throw KefoXMLError.message("Expected a <mediawiki> root element, found <\(elementName)>.")
                 }
                 sawRoot = true
                 if !context.wroteRoot {
@@ -274,7 +274,7 @@ private final class MediaWikiDocumentEmitter: NSObject, XMLParserDelegate {
 
     private func checkCancellation(_ parser: XMLParser) -> Bool {
         guard cancellation.isCancelled else { return true }
-        error = XMLConverterError.cancelled
+        error = KefoXMLError.cancelled
         parser.abortParsing()
         return false
     }

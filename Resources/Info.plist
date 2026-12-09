@@ -5,15 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>XMLConverter</string>
+    <string>kefoXML</string>
     <key>CFBundleIdentifier</key>
-    <string>com.xmlconverter.macos</string>
+    <string>com.kefoxml.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>XML Converter</string>
+    <string>kefoXML</string>
     <key>CFBundleDisplayName</key>
-    <string>XML Converter</string>
+    <string>kefoXML</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>

@@ -61,7 +61,7 @@ struct CompressionComparison: Identifiable {
     }
 }
 
-enum XMLConverterError: LocalizedError {
+enum KefoXMLError: LocalizedError {
     case message(String)
     case processFailed(String, Int32)
     case cancelled
@@ -86,7 +86,7 @@ enum ProcessRunner {
     ) throws {
         try cancellation?.check()
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
-            throw XMLConverterError.message("Required command is unavailable: \(executableURL.path)")
+            throw KefoXMLError.message("Required command is unavailable: \(executableURL.path)")
         }
         let process = Process()
         process.executableURL = executableURL
@@ -119,12 +119,12 @@ enum ProcessRunner {
         pipe.fileHandleForReading.closeFile()
         try cancellation?.check()
         guard process.terminationStatus == 0 else {
-            throw XMLConverterError.processFailed(executableURL.lastPathComponent, process.terminationStatus)
+            throw KefoXMLError.processFailed(executableURL.lastPathComponent, process.terminationStatus)
         }
     }
 }
 
-enum XMLConverterEngine {
+enum KefoXMLEngine {
     static func convert(
         source: URL,
         destination: URL,
@@ -136,14 +136,14 @@ enum XMLConverterEngine {
     ) throws {
         try cancellation?.check()
         guard let sourceFormat = CompressionFormat.detect(source) else {
-            throw XMLConverterError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
+            throw KefoXMLError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
         }
         guard source.standardizedFileURL != destination.standardizedFileURL else {
-            throw XMLConverterError.message("Choose a different output path so the original is preserved.")
+            throw KefoXMLError.message("Choose a different output path so the original is preserved.")
         }
         let manager = FileManager.default
         guard !manager.fileExists(atPath: destination.path) else {
-            throw XMLConverterError.message("The output file already exists. Choose a new name to avoid overwriting it.")
+            throw KefoXMLError.message("The output file already exists. Choose a new name to avoid overwriting it.")
         }
         let working = try makeTemporaryDirectory(near: destination.deletingLastPathComponent())
         defer { try? manager.removeItem(at: working) }
@@ -192,7 +192,7 @@ enum XMLConverterEngine {
     ) throws -> [CompressionComparison] {
         try cancellation?.check()
         guard let sourceFormat = CompressionFormat.detect(source) else {
-            throw XMLConverterError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
+            throw KefoXMLError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
         }
         let working = try makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
         defer { try? FileManager.default.removeItem(at: working) }
@@ -207,7 +207,7 @@ enum XMLConverterEngine {
         }
         try validateXMLFile(xmlSource, cancellation: cancellation)
         let originalBytes = fileSize(xmlSource)
-        guard originalBytes > 0 else { throw XMLConverterError.message("The XML file is empty.") }
+        guard originalBytes > 0 else { throw KefoXMLError.message("The XML file is empty.") }
         var results = [CompressionComparison(format: .xml, bytes: originalBytes, elapsedSeconds: 0)]
         onProgress(0)
         for format in [CompressionFormat.gzip, .bzip2] {
@@ -233,7 +233,7 @@ enum XMLConverterEngine {
     ) throws -> String {
         try cancellation?.check()
         guard let format = CompressionFormat.detect(source) else {
-            throw XMLConverterError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
+            throw KefoXMLError.message("Choose an .xml, .xml.gz, or .xml.bz2 input.")
         }
         let working = try makeTemporaryDirectory(near: FileManager.default.temporaryDirectory)
         defer { try? FileManager.default.removeItem(at: working) }
@@ -260,11 +260,11 @@ enum XMLConverterEngine {
     ) throws {
         try cancellation?.check()
         guard let tool = format.executableURL, format != .xml else {
-            throw XMLConverterError.message("Plain XML does not need decompression.")
+            throw KefoXMLError.message("Plain XML does not need decompression.")
         }
         let manager = FileManager.default
         guard manager.createFile(atPath: destination.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create temporary XML file: \(destination.path)")
+            throw KefoXMLError.message("Could not create temporary XML file: \(destination.path)")
         }
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
@@ -281,11 +281,11 @@ enum XMLConverterEngine {
     ) throws {
         try cancellation?.check()
         guard format != .xml, let tool = format.executableURL else {
-            throw XMLConverterError.message("Choose GZip or BZip2 for compression.")
+            throw KefoXMLError.message("Choose GZip or BZip2 for compression.")
         }
         let manager = FileManager.default
         guard manager.createFile(atPath: destination.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create compressed output: \(destination.path)")
+            throw KefoXMLError.message("Could not create compressed output: \(destination.path)")
         }
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
@@ -308,15 +308,15 @@ enum XMLConverterEngine {
     static func validateXMLFile(_ file: URL, cancellation: OperationCancellation? = nil) throws {
         try cancellation?.check()
         guard let parser = XMLParser(contentsOf: file) else {
-            throw XMLConverterError.message("Could not open XML for validation: \(file.path)")
+            throw KefoXMLError.message("Could not open XML for validation: \(file.path)")
         }
         parser.shouldResolveExternalEntities = false
         let delegate = XMLValidationDelegate(cancellation: cancellation)
         parser.delegate = delegate
         guard parser.parse() else {
-            if cancellation?.isCancelled == true { throw XMLConverterError.cancelled }
+            if cancellation?.isCancelled == true { throw KefoXMLError.cancelled }
             let detail = delegate.error?.localizedDescription ?? parser.parserError?.localizedDescription ?? "XML is not well formed."
-            throw XMLConverterError.message(detail)
+            throw KefoXMLError.message(detail)
         }
         try cancellation?.check()
     }
@@ -329,7 +329,7 @@ enum XMLConverterEngine {
     ) throws {
         let manager = FileManager.default
         guard manager.createFile(atPath: destination.path, contents: nil) else {
-            throw XMLConverterError.message("Could not create output file: \(destination.path)")
+            throw KefoXMLError.message("Could not create output file: \(destination.path)")
         }
         do {
             let input = try FileHandle(forReadingFrom: source)
@@ -352,7 +352,7 @@ enum XMLConverterEngine {
     }
 
     static func makeTemporaryDirectory(near parent: URL) throws -> URL {
-        let directory = parent.appendingPathComponent(".xml-converter-\(UUID().uuidString)", isDirectory: true)
+        let directory = parent.appendingPathComponent(".kefoXML-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
@@ -384,7 +384,7 @@ private final class XMLValidationDelegate: NSObject, XMLParserDelegate {
 
     private func abortIfCancelled(_ parser: XMLParser) {
         guard cancellation?.isCancelled == true else { return }
-        error = XMLConverterError.cancelled
+        error = KefoXMLError.cancelled
         parser.abortParsing()
     }
 }

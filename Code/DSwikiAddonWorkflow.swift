@@ -54,42 +54,42 @@ enum DSwikiAddonWorkflow {
         case .local(let archives):
             mwcfeInfo = nil
             requestedArchives = archives
-            guard !archives.isEmpty else { throw XMLConverterError.message("Select at least one .xml.bz2 input.") }
+            guard !archives.isEmpty else { throw KefoXMLError.message("Select at least one .xml.bz2 input.") }
             let normalizedPaths = archives.map { $0.standardizedFileURL.path }
             guard Set(normalizedPaths).count == archives.count else {
-                throw XMLConverterError.message("The input order contains the same file more than once.")
+                throw KefoXMLError.message("The input order contains the same file more than once.")
             }
             for archive in archives {
                 try cancellation.check()
                 guard archive.lastPathComponent.lowercased().hasSuffix(".xml.bz2") else {
-                    throw XMLConverterError.message("Only .xml.bz2 inputs are supported by this DSwiki add-on: \(archive.lastPathComponent)")
+                    throw KefoXMLError.message("Only .xml.bz2 inputs are supported by this DSwiki add-on: \(archive.lastPathComponent)")
                 }
                 let values = try archive.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
                 guard values.isRegularFile == true, (values.fileSize ?? 0) > 0 else {
-                    throw XMLConverterError.message("The selected input is not a non-empty regular file: \(archive.path)")
+                    throw KefoXMLError.message("The selected input is not a non-empty regular file: \(archive.path)")
                 }
             }
             let languageCodes = Set(archives.map { Self.languageCode(from: $0) })
             guard languageCodes.count == 1, let detected = languageCodes.first, isDSwikiLanguageCode(detected) else {
-                throw XMLConverterError.message("Input filenames must share the same two-letter language prefix, such as frwiki-…xml.bz2.")
+                throw KefoXMLError.message("Input filenames must share the same two-letter language prefix, such as frwiki-…xml.bz2.")
             }
             languageCode = detected
         case .mwcfe(let snapshot, let files):
             mwcfeInfo = (snapshot, files)
-            guard !files.isEmpty else { throw XMLConverterError.message("Select at least one XML shard from the checksum-verified snapshot.") }
+            guard !files.isEmpty else { throw KefoXMLError.message("Select at least one XML shard from the checksum-verified snapshot.") }
             guard Set(files.map(\.fileName)).count == files.count,
                   files.allSatisfy({ snapshot.files.contains($0) }) else {
-                throw XMLConverterError.message("The selected files do not belong to this MWCFE snapshot manifest.")
+                throw KefoXMLError.message("The selected files do not belong to this MWCFE snapshot manifest.")
             }
             guard let prefix = WikimediaCatalog.dswikiLanguageCode(forWikiID: snapshot.wikiID) else {
-                throw XMLConverterError.message("No supported two-letter DSwiki language code can be derived from the MWCFE wiki ID \(snapshot.wikiID).")
+                throw KefoXMLError.message("No supported two-letter DSwiki language code can be derived from the MWCFE wiki ID \(snapshot.wikiID).")
             }
             languageCode = prefix
             requestedArchives = files.map { snapshot.directoryURL.appendingPathComponent($0.fileName) }
         }
         let inputCount = mwcfeInfo?.1.count ?? requestedArchives.count
         if mode == .orderedFragments && inputCount < 2 {
-            throw XMLConverterError.message("Fragment mode requires at least two ordered .xml.bz2 inputs.")
+            throw KefoXMLError.message("Fragment mode requires at least two ordered .xml.bz2 inputs.")
         }
 
         let inputSizes = try requestedArchives.map { url -> Int64 in
@@ -102,12 +102,12 @@ enum DSwikiAddonWorkflow {
         let baseEstimate = max(Int64(1) * 1_073_741_824, totalInputBytes * 12 + largestInputBytes * 8 + 536_870_912)
         let requiredBytes = mwcfeInfo == nil ? baseEstimate : max(Int64(2) * 1_073_741_824, baseEstimate)
         guard freeBytes >= requiredBytes else {
-            throw XMLConverterError.message("Estimated free-space need: \(XMLConverterEngine.byteString(requiredBytes)); available: \(XMLConverterEngine.byteString(freeBytes)). Choose a volume with more space.")
+            throw KefoXMLError.message("Estimated free-space need: \(KefoXMLEngine.byteString(requiredBytes)); available: \(KefoXMLEngine.byteString(freeBytes)). Choose a volume with more space.")
         }
 
         let buildRoot = outputParentURL.appendingPathComponent("dswiki-\(languageCode)-merged-build", isDirectory: true)
         guard !manager.fileExists(atPath: buildRoot.path) else {
-            throw XMLConverterError.message("The output folder already exists: \(buildRoot.path). Choose a different parent folder; existing files are never overwritten.")
+            throw KefoXMLError.message("The output folder already exists: \(buildRoot.path). Choose a different parent folder; existing files are never overwritten.")
         }
         let sourcesFolder = buildRoot.appendingPathComponent("raw/sources", isDirectory: true)
         let rawFolder = buildRoot.appendingPathComponent("raw", isDirectory: true)
@@ -131,7 +131,7 @@ enum DSwikiAddonWorkflow {
         } else {
             sourceLabel = "Local files"
         }
-        log("XML Converter — DSwiki Add-on\nMode: \(mode.title)\nSource: \(sourceLabel)\nPreserved input order:\n")
+        log("kefoXML — DSwiki Add-on\nMode: \(mode.title)\nSource: \(sourceLabel)\nPreserved input order:\n")
 
         var stagedArchives: [URL] = []
         switch source {
@@ -140,11 +140,11 @@ enum DSwikiAddonWorkflow {
                 try cancellation.check()
                 let staged = sourcesFolder.appendingPathComponent(String(format: "%02d-", index + 1) + sourceURL.lastPathComponent)
                 onStatus("Staging input \(index + 1) of \(archives.count)…", sourceURL.lastPathComponent)
-                try XMLConverterEngine.copyFile(sourceURL, to: staged, cancellation: cancellation) { fraction in
+                try KefoXMLEngine.copyFile(sourceURL, to: staged, cancellation: cancellation) { fraction in
                     let local = fraction ?? 0
                     onProgress((Double(index) + local) / Double(max(1, archives.count)) * 0.16)
                 }
-                try XMLConverterEngine.validateCompressed(staged, format: .bzip2, onOutput: log, cancellation: cancellation)
+                try KefoXMLEngine.validateCompressed(staged, format: .bzip2, onOutput: log, cancellation: cancellation)
                 stagedArchives.append(staged)
                 log(String(format: "%02d. %@\n", index + 1, sourceURL.path))
             }
@@ -154,12 +154,12 @@ enum DSwikiAddonWorkflow {
                 let sourceURL = snapshot.directoryURL.appendingPathComponent(file.fileName)
                 let archive = sourcesFolder.appendingPathComponent(String(format: "%02d-", index + 1) + file.fileName)
                 onStatus("Copying MWCFE file \(index + 1) of \(files.count)…", file.fileName)
-                try XMLConverterEngine.copyFile(sourceURL, to: archive, cancellation: cancellation) { fraction in
+                try KefoXMLEngine.copyFile(sourceURL, to: archive, cancellation: cancellation) { fraction in
                     onProgress(0.16 + ((Double(index) + (fraction ?? 0)) / Double(max(1, files.count))) * 0.42)
                 }
                 _ = try WikimediaCatalog.verifySHA256(of: archive, expected: file.sha256, cancellation: cancellation)
                 onStatus("Checking BZip2 stream \(index + 1) of \(files.count)…", file.fileName)
-                try XMLConverterEngine.validateCompressed(archive, format: .bzip2, onOutput: log, cancellation: cancellation)
+                try KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: log, cancellation: cancellation)
                 stagedArchives.append(archive)
                 log(String(format: "%02d. SHA-256 verified %@\n", index + 1, file.fileName))
             }
@@ -167,11 +167,14 @@ enum DSwikiAddonWorkflow {
         onProgress(0.58)
         log("\n")
 
-        guard let bundledIndexer = Bundle.main.resourceURL?.appendingPathComponent("indexer"),
+        guard let bundledIndexer = Bundle.main.resourceURL?
+            .appendingPathComponent("Add-ons", isDirectory: true)
+            .appendingPathComponent("DSwiki", isDirectory: true)
+            .appendingPathComponent("dwiki-indexer-port"),
               manager.isExecutableFile(atPath: bundledIndexer.path) else {
-            throw XMLConverterError.message("The bundled DSwiki indexer is missing. Build the app using build_app.sh.")
+            throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
         }
-        let indexerURL = binFolder.appendingPathComponent("indexer")
+        let indexerURL = binFolder.appendingPathComponent("dwiki-indexer-port")
         try cancellation.check()
         try manager.copyItem(at: bundledIndexer, to: indexerURL)
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: indexerURL.path)
@@ -217,7 +220,7 @@ enum DSwikiAddonWorkflow {
             }
         }
         try cancellation.check()
-        log("Validated merged XML: raw/\(mergedURL.lastPathComponent) (\(XMLConverterEngine.byteString(XMLConverterEngine.fileSize(mergedURL))))\n")
+        log("Validated merged XML: raw/\(mergedURL.lastPathComponent) (\(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(mergedURL))))\n")
 
         onStatus("Indexing merged XML…", "This may take a while; generated database sizes are monitored.")
         onProgress(nil)
@@ -237,22 +240,22 @@ enum DSwikiAddonWorkflow {
 
         for name in ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"] {
             try cancellation.check()
-            guard XMLConverterEngine.fileSize(outputFolder.appendingPathComponent(name)) > 0 else {
-                throw XMLConverterError.message("Missing or empty indexer output: output/dswiki/\(name)")
+            guard KefoXMLEngine.fileSize(outputFolder.appendingPathComponent(name)) > 0 else {
+                throw KefoXMLError.message("Missing or empty indexer output: output/dswiki/\(name)")
             }
         }
         let databaseFiles = try manager.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: [.fileSizeKey])
-            .filter { $0.lastPathComponent.hasPrefix("articles.db") && XMLConverterEngine.fileSize($0) > 0 }
+            .filter { $0.lastPathComponent.hasPrefix("articles.db") && KefoXMLEngine.fileSize($0) > 0 }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !databaseFiles.isEmpty else {
-            throw XMLConverterError.message("The indexer did not create any non-empty articles.db* files.")
+            throw KefoXMLError.message("The indexer did not create any non-empty articles.db* files.")
         }
         for (index, database) in databaseFiles.enumerated() {
             try cancellation.check()
             onStatus("Checking \(database.lastPathComponent)…", "Verifying BZip2 stream and CRC.")
             onProgress(0.86 + Double(index) / Double(max(1, databaseFiles.count)) * 0.12)
             log("Checking \(database.lastPathComponent)… ")
-            try XMLConverterEngine.validateCompressed(database, format: .bzip2, onOutput: log, cancellation: cancellation)
+            try KefoXMLEngine.validateCompressed(database, format: .bzip2, onOutput: log, cancellation: cancellation)
             log("PASS\n")
         }
 
@@ -260,10 +263,10 @@ enum DSwikiAddonWorkflow {
         let ifoData = try Data(contentsOf: outputFolder.appendingPathComponent("articles.ifo"))
         let reportedLanguage = String(bytes: ifoData.prefix(2), encoding: .ascii)?.lowercased()
         guard ifoData.count >= 6, reportedLanguage == languageCode else {
-            throw XMLConverterError.message("The generated articles.ifo language code does not match the DSwiki language prefix (expected \(languageCode)).")
+            throw KefoXMLError.message("The generated articles.ifo language code does not match the DSwiki language prefix (expected \(languageCode)).")
         }
         let articleCount = UInt32(ifoData[2]) | (UInt32(ifoData[3]) << 8) | (UInt32(ifoData[4]) << 16) | (UInt32(ifoData[5]) << 24)
-        guard articleCount > 0 else { throw XMLConverterError.message("The generated .ifo header reports zero indexed articles.") }
+        guard articleCount > 0 else { throw KefoXMLError.message("The generated .ifo header reports zero indexed articles.") }
         onProgress(1)
         log("\nVerified \(articleCount) indexed articles; \(databaseFiles.count) database file(s) passed CRC checks.\n")
         return DSwikiAddonResult(folderURL: buildRoot, articleCount: articleCount, mergedPageCount: mergedPageCount, databaseFileCount: databaseFiles.count)
@@ -285,8 +288,8 @@ enum DSwikiAddonWorkflow {
         timer.setEventHandler {
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
             let total = files.filter { $0.lastPathComponent.hasPrefix("articles.") }
-                .reduce(Int64(0)) { $0 + XMLConverterEngine.fileSize($1) }
-            onStatus("Indexing merged XML…", "Current indexed output: \(XMLConverterEngine.byteString(total))")
+                .reduce(Int64(0)) { $0 + KefoXMLEngine.fileSize($1) }
+            onStatus("Indexing merged XML…", "Current indexed output: \(KefoXMLEngine.byteString(total))")
         }
         timer.resume()
         return timer
