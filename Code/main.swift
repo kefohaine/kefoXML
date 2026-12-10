@@ -419,7 +419,12 @@ private struct DSwikiAddonTab: View {
                     if let target = model.resumeTargetURL {
                         Text(target.path).font(.system(.caption, design: .monospaced)).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                     }
-                    if model.isDetectingResume { ProgressView("Checking build artifacts…").controlSize(.small) }
+                    if model.isDetectingResume {
+                        HStack(spacing: 10) {
+                            ProgressView(model.status).controlSize(.small)
+                            Button("Cancel inspection", systemImage: "xmark.circle", action: model.cancelResumeDetection)
+                        }
+                    }
                     if let plan = model.resumePlan {
                         Divider()
                         Label("Detected: \(plan.phase.title)", systemImage: "arrow.counterclockwise.circle")
@@ -445,6 +450,7 @@ private struct DSwikiAddonTab: View {
             GroupBox("Activity") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationProgress(isActive: model.isRunning, progress: model.progress, status: model.status, onCancel: model.cancel)
+                    Text(model.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     logView(minHeight: 180)
                 }
                 .padding(.vertical, 4)
@@ -865,6 +871,7 @@ final class DSwikiAddonModel: ObservableObject {
     @Published var selectedLibrarySnapshotID = ""
     private var operationID = UUID()
     private var cancellation: OperationCancellation?
+    private var resumeDetectionCancellation: OperationCancellation?
 
     var manualResumeConfirmationMessage: String {
         guard var plan = resumePlan else { return "" }
@@ -982,29 +989,57 @@ final class DSwikiAddonModel: ObservableObject {
         showPhaseFallback = false
         status = "Inspecting build…"
         detail = "Read-only scan; no files are changed."
+        let token = OperationCancellation()
+        resumeDetectionCancellation = token
+        let registry = ForegroundTaskRegistry.begin(token)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let plan = try DSwikiAddonWorkflow.inspectResume(at: target)
+                let plan = try DSwikiAddonWorkflow.inspectResume(
+                    at: target,
+                    cancellation: token,
+                    onStatus: { status, detail in
+                        DispatchQueue.main.async {
+                            guard let self, self.isDetectingResume, !token.isCancelled else { return }
+                            self.status = status
+                            self.detail = detail
+                        }
+                    }
+                )
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self else { ForegroundTaskRegistry.finish(registry); return }
                     self.isDetectingResume = false
+                    self.resumeDetectionCancellation = nil
                     self.resumePlan = plan
                     self.manualResumePhase = plan.phase
                     self.status = "Interrupted phase detected"
                     self.detail = plan.phase.title
                     self.showResumeConfirmation = true
+                    ForegroundTaskRegistry.finish(registry)
                 }
             } catch {
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self else { ForegroundTaskRegistry.finish(registry); return }
                     self.isDetectingResume = false
-                    self.status = "Detection failed"
-                    self.detail = error.localizedDescription
-                    self.errorMessage = error.localizedDescription
-                    self.showError = true
+                    self.resumeDetectionCancellation = nil
+                    if error is KefoXMLError, case KefoXMLError.cancelled = error {
+                        self.status = "Detection cancelled"
+                        self.detail = "No files were changed."
+                    } else {
+                        self.status = "Detection failed"
+                        self.detail = error.localizedDescription
+                        self.errorMessage = error.localizedDescription
+                        self.showError = true
+                    }
+                    ForegroundTaskRegistry.finish(registry)
                 }
             }
         }
+    }
+
+    func cancelResumeDetection() {
+        guard isDetectingResume else { return }
+        status = "Cancelling inspection…"
+        resumeDetectionCancellation?.cancel()
     }
 
     func beginManualResume() {

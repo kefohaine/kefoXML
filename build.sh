@@ -76,9 +76,14 @@ fi
 mkdir -p "$CONTENTS/MacOS" "$APP_RESOURCES/Add-ons/DSwiki" "$MODULE_CACHE"
 cp -p "$INFO_PLIST" "$CONTENTS/Info.plist"
 cp -p "$ICON_SOURCE" "$APP_RESOURCES/AppIcon.icns"
-cp -p "$INDEXER_SOURCE" "$APP_RESOURCES/Add-ons/DSwiki/dwiki-indexer-port"
+cp -p "$INDEXER_SOURCE" "$APP_RESOURCES/Add-ons/DSwiki/indexer"
 cp -p "$LICENSE_SOURCE" "$APP_RESOURCES/Add-ons/DSwiki/GPL-3.0.txt"
-chmod 755 "$APP_RESOURCES/Add-ons/DSwiki/dwiki-indexer-port"
+cat > "$APP_RESOURCES/Add-ons/DSwiki/dwiki-indexer-port" <<'EOF'
+#!/bin/sh
+SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd) || exit 1
+exec "$SCRIPT_DIR/indexer" "$@"
+EOF
+chmod 755 "$APP_RESOURCES/Add-ons/DSwiki/indexer" "$APP_RESOURCES/Add-ons/DSwiki/dwiki-indexer-port"
 
 swiftc \
   -module-cache-path "$MODULE_CACHE" \
@@ -98,6 +103,7 @@ codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 rm -rf "$BUILD_CACHE"
 test -x "$CONTENTS/MacOS/kefoXML"
+test -x "$APP_RESOURCES/Add-ons/DSwiki/indexer"
 test -x "$APP_RESOURCES/Add-ons/DSwiki/dwiki-indexer-port"
 echo "Signed manual release app created and verified in place: $APP"
 echo "The root .build cache is removed after signing; stale root MacOS/ and _CodeSignature/ are removed on exit."

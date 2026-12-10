@@ -35,6 +35,7 @@ struct DSwikiResumePlan {
     let usesMWCFEPageRanges: Bool
     let partialIndexFiles: [String]
     let expectedInputCount: Int
+    let mergedXMLPreviouslyValidated: Bool
 
     var confirmationMessage: String {
         switch phase {
@@ -91,7 +92,12 @@ enum DSwikiInputSource {
 }
 
 enum DSwikiAddonWorkflow {
-    static func inspectResume(at buildRoot: URL) throws -> DSwikiResumePlan {
+    static func inspectResume(
+        at buildRoot: URL,
+        cancellation: OperationCancellation? = nil,
+        onStatus: @escaping (String, String) -> Void = { _, _ in }
+    ) throws -> DSwikiResumePlan {
+        try cancellation?.check()
         let manager = FileManager.default
         var isDirectory: ObjCBool = false
         guard manager.fileExists(atPath: buildRoot.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -109,35 +115,72 @@ enum DSwikiAddonWorkflow {
         let sourcesFolder = rawFolder.appendingPathComponent("sources", isDirectory: true)
         let staged = (try? manager.contentsOfDirectory(at: sourcesFolder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         let stagedArchives = staged.filter { $0.lastPathComponent.lowercased().hasSuffix(".xml.bz2") && KefoXMLEngine.fileSize($0) > 0 }
-        let expectedInputCount = record?.expectedInputCount ?? stagedArchives.count
-        let stagedInputsAreComplete: Bool
-        if expectedInputCount > 0 && stagedArchives.count == expectedInputCount {
-            stagedInputsAreComplete = stagedArchives.allSatisfy { archive in
-                (try? KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in })) != nil
+        let mergedXML = rawFolder.appendingPathComponent("\(languageCode)-merged.xml")
+        let outputFolder = buildRoot.appendingPathComponent("output/dswiki", isDirectory: true)
+        let logURL = outputFolder.appendingPathComponent("automation.log")
+        let logText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let legacyMergeWasValidated = record == nil
+            && logText.contains("Validated merged XML:")
+            && logText.contains("Running bundled DSwiki indexer")
+        let legacyIndexerFinished = record == nil && logText.contains("Indexer completed successfully.")
+        let expectedInputCount = record?.expectedInputCount ?? 0
+        let mergedFileExists = KefoXMLEngine.fileSize(mergedXML) > 0
+        let checkpointProvesMerge = record.map { [.indexing, .validating, .complete].contains($0.phase) } ?? false
+        let mergedIsValid: Bool
+        let mergedXMLPreviouslyValidated: Bool
+        if mergedFileExists && (checkpointProvesMerge || legacyMergeWasValidated) {
+            mergedIsValid = true
+            mergedXMLPreviouslyValidated = true
+        } else if mergedFileExists {
+            onStatus("Validating merged XML…", "Reading \(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(mergedXML))); large dumps can take a while.")
+            do {
+                try KefoXMLEngine.validateXMLFile(mergedXML, cancellation: cancellation)
+                mergedIsValid = true
+                mergedXMLPreviouslyValidated = true
+            }
+            catch {
+                if cancellation?.isCancelled == true { throw KefoXMLError.cancelled }
+                mergedIsValid = false
+                mergedXMLPreviouslyValidated = false
             }
         } else {
-            stagedInputsAreComplete = false
-        }
-        let mergedXML = rawFolder.appendingPathComponent("\(languageCode)-merged.xml")
-        let mergedIsValid: Bool
-        if KefoXMLEngine.fileSize(mergedXML) > 0 {
-            do { try KefoXMLEngine.validateXMLFile(mergedXML); mergedIsValid = true }
-            catch { mergedIsValid = false }
-        } else {
             mergedIsValid = false
+            mergedXMLPreviouslyValidated = false
         }
-        let outputFolder = buildRoot.appendingPathComponent("output/dswiki", isDirectory: true)
         let outputFiles = (try? manager.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: nil)) ?? []
         let partialIndexFiles = outputFiles.map(\.lastPathComponent).filter { $0.hasPrefix("articles.") }.sorted()
         if record?.phase == .complete, mergedIsValid, !partialIndexFiles.isEmpty {
             throw KefoXMLError.message("This DSwiki build is already marked complete. Choose its output folder to review the files instead of resuming it.")
         }
-        let outputIsReady = ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"].allSatisfy {
+        let requiredIndexFilesAreReady = ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"].allSatisfy {
             KefoXMLEngine.fileSize(outputFolder.appendingPathComponent($0)) > 0
+        }
+        let hasDatabaseOutput = outputFiles.contains { $0.lastPathComponent.hasPrefix("articles.db") && KefoXMLEngine.fileSize($0) > 0 }
+        let outputIsReady = requiredIndexFilesAreReady && hasDatabaseOutput
+        let stagedInputsAreComplete: Bool
+        if mergedIsValid {
+            stagedInputsAreComplete = false
+        } else if record != nil, expectedInputCount > 0, stagedArchives.count == expectedInputCount {
+            var allValid = true
+            for (index, archive) in stagedArchives.enumerated() {
+                try cancellation?.check()
+                onStatus("Checking staged archive \(index + 1) of \(stagedArchives.count)…", archive.lastPathComponent)
+                do {
+                    try KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in }, cancellation: cancellation)
+                } catch {
+                    if cancellation?.isCancelled == true { throw KefoXMLError.cancelled }
+                    allValid = false
+                    break
+                }
+            }
+            stagedInputsAreComplete = allValid
+        } else {
+            // Older builds without a journal cannot prove that staging had finished.
+            stagedInputsAreComplete = false
         }
         let phase: DSwikiResumePhase
         if mergedIsValid {
-            phase = record?.phase == .validating && outputIsReady ? .validating : .indexing
+            phase = (record?.phase == .validating || legacyIndexerFinished) && outputIsReady ? .validating : .indexing
         } else if stagedInputsAreComplete {
             phase = .merging
         } else {
@@ -146,11 +189,12 @@ enum DSwikiAddonWorkflow {
         return DSwikiResumePlan(
             folderURL: buildRoot,
             phase: phase,
-            mode: record?.mode ?? .completeDumps,
+            mode: record?.mode ?? (logText.contains("Mode: Fragmented") ? .orderedFragments : .completeDumps),
             languageCode: languageCode,
-            usesMWCFEPageRanges: record?.usesMWCFEPageRanges ?? false,
+            usesMWCFEPageRanges: record?.usesMWCFEPageRanges ?? logText.contains("Source: Wikimedia Foundation MWCFE"),
             partialIndexFiles: partialIndexFiles,
-            expectedInputCount: expectedInputCount
+            expectedInputCount: expectedInputCount,
+            mergedXMLPreviouslyValidated: mergedXMLPreviouslyValidated
         )
     }
 
@@ -296,17 +340,24 @@ enum DSwikiAddonWorkflow {
         log("\n")
         try writeCheckpoint(.merging, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
 
-        guard let bundledIndexer = Bundle.main.resourceURL?
+        guard let addonResources = Bundle.main.resourceURL?
             .appendingPathComponent("Add-ons", isDirectory: true)
-            .appendingPathComponent("DSwiki", isDirectory: true)
-            .appendingPathComponent("dwiki-indexer-port"),
-              manager.isExecutableFile(atPath: bundledIndexer.path) else {
-            throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
+            .appendingPathComponent("DSwiki", isDirectory: true) else {
+            throw KefoXMLError.message("The bundled DSwiki indexer resources are missing. Build the app using build.sh.")
+        }
+        let bundledIndexer = addonResources.appendingPathComponent("dwiki-indexer-port")
+        let bundledIndexerCore = addonResources.appendingPathComponent("indexer")
+        guard manager.isExecutableFile(atPath: bundledIndexer.path),
+              manager.isExecutableFile(atPath: bundledIndexerCore.path) else {
+            throw KefoXMLError.message("The bundled DSwiki launcher or indexer core is missing. Build the app using build.sh.")
         }
         let indexerURL = binFolder.appendingPathComponent("dwiki-indexer-port")
+        let indexerCoreURL = binFolder.appendingPathComponent("indexer")
         try cancellation.check()
         try manager.copyItem(at: bundledIndexer, to: indexerURL)
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: indexerURL.path)
+        try manager.copyItem(at: bundledIndexerCore, to: indexerCoreURL)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: indexerCoreURL.path)
 
         let mergedURL = rawFolder.appendingPathComponent("\(languageCode)-merged.xml")
         let mergedPageCount: Int?
@@ -357,13 +408,7 @@ enum DSwikiAddonWorkflow {
         log("\nRunning bundled DSwiki indexer…\n")
         let indexerTimer = makeOutputMonitor(folder: outputFolder, onStatus: onStatus)
         defer { indexerTimer.cancel() }
-        try ProcessRunner.run(
-            executableURL: indexerURL,
-            arguments: [mergedURL.path],
-            workingDirectory: outputFolder,
-            cancellation: cancellation,
-            onOutput: log
-        )
+        try runIndexer(indexerURL, input: mergedURL, workingDirectory: outputFolder, cancellation: cancellation, onOutput: log)
         try cancellation.check()
         indexerTimer.cancel()
         log("\nIndexer completed successfully.\n")
@@ -469,7 +514,7 @@ enum DSwikiAddonWorkflow {
                 .filter { $0.lastPathComponent.lowercased().hasSuffix(".xml.bz2") && KefoXMLEngine.fileSize($0) > 0 }
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
             guard !stagedForMerge.isEmpty,
-                  stagedForMerge.count == plan.expectedInputCount,
+                  (plan.expectedInputCount == 0 || stagedForMerge.count == plan.expectedInputCount),
                   plan.mode != .orderedFragments || stagedForMerge.count >= 2 else {
                 throw KefoXMLError.message("The staged input set is incomplete for the selected merge phase. Choose the input-staging phase instead.")
             }
@@ -481,15 +526,21 @@ enum DSwikiAddonWorkflow {
             guard KefoXMLEngine.fileSize(mergedURL) > 0 else {
                 throw KefoXMLError.message("The merged XML required for this phase is missing. Choose the merge phase instead.")
             }
-            try KefoXMLEngine.validateXMLFile(mergedURL, cancellation: cancellation)
+            if !plan.mergedXMLPreviouslyValidated {
+                onStatus("Validating merged XML…", "Reading \(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(mergedURL))).")
+                try KefoXMLEngine.validateXMLFile(mergedURL, cancellation: cancellation)
+            }
         }
+        let addonResources = Bundle.main.resourceURL?
+            .appendingPathComponent("Add-ons", isDirectory: true)
+            .appendingPathComponent("DSwiki", isDirectory: true)
+        let bundledIndexerLauncher = addonResources?.appendingPathComponent("dwiki-indexer-port")
+        let bundledIndexerCore = addonResources?.appendingPathComponent("indexer")
         if plan.phase != .validating {
-            guard let bundledIndexer = Bundle.main.resourceURL?
-                .appendingPathComponent("Add-ons", isDirectory: true)
-                .appendingPathComponent("DSwiki", isDirectory: true)
-                .appendingPathComponent("dwiki-indexer-port"),
-                  manager.isExecutableFile(atPath: bundledIndexer.path) else {
-                throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
+            guard let bundledIndexerLauncher, let bundledIndexerCore,
+                  manager.isExecutableFile(atPath: bundledIndexerLauncher.path),
+                  manager.isExecutableFile(atPath: bundledIndexerCore.path) else {
+                throw KefoXMLError.message("The bundled DSwiki launcher or indexer core is missing. Build the app using build.sh.")
             }
         }
 
@@ -519,18 +570,15 @@ enum DSwikiAddonWorkflow {
         }
 
         let indexerURL = binFolder.appendingPathComponent("dwiki-indexer-port")
+        let indexerCoreURL = binFolder.appendingPathComponent("indexer")
         if plan.phase != .validating {
-            guard let bundledIndexer = Bundle.main.resourceURL?
-                .appendingPathComponent("Add-ons", isDirectory: true)
-                .appendingPathComponent("DSwiki", isDirectory: true)
-                .appendingPathComponent("dwiki-indexer-port"),
-                  manager.isExecutableFile(atPath: bundledIndexer.path) else {
-                throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
+            guard let bundledIndexerLauncher, let bundledIndexerCore else {
+                throw KefoXMLError.message("The bundled DSwiki launcher or indexer core is missing. Build the app using build.sh.")
             }
-            if !manager.isExecutableFile(atPath: indexerURL.path) {
-                if manager.fileExists(atPath: indexerURL.path) { try manager.removeItem(at: indexerURL) }
-                try manager.copyItem(at: bundledIndexer, to: indexerURL)
-                try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: indexerURL.path)
+            for (source, destination) in [(bundledIndexerCore, indexerCoreURL), (bundledIndexerLauncher, indexerURL)] {
+                if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
+                try manager.copyItem(at: source, to: destination)
+                try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
             }
         }
 
@@ -543,7 +591,7 @@ enum DSwikiAddonWorkflow {
             onStatus("Indexing merged XML…", "The previous partial index output was cleared after confirmation.")
             let timer = makeOutputMonitor(folder: outputFolder, onStatus: onStatus)
             defer { timer.cancel() }
-            try ProcessRunner.run(executableURL: indexerURL, arguments: [mergedURL.path], workingDirectory: outputFolder, cancellation: cancellation, onOutput: log)
+            try runIndexer(indexerURL, input: mergedURL, workingDirectory: outputFolder, cancellation: cancellation, onOutput: log)
             try cancellation.check()
             timer.cancel()
             try writeCheckpoint(.validating, mode: plan.mode, languageCode: plan.languageCode, usesMWCFEPageRanges: plan.usesMWCFEPageRanges, expectedInputCount: plan.expectedInputCount, to: buildRoot)
@@ -588,6 +636,24 @@ enum DSwikiAddonWorkflow {
         value.count == 2 && value.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) }
     }
 
+    private static func runIndexer(
+        _ launcher: URL,
+        input: URL,
+        workingDirectory: URL,
+        cancellation: OperationCancellation,
+        onOutput: @escaping (String) -> Void
+    ) throws {
+        let filter = DSwikiIndexerOutputFilter(onOutput: onOutput)
+        defer { filter.finish() }
+        try ProcessRunner.run(
+            executableURL: launcher,
+            arguments: [input.path],
+            workingDirectory: workingDirectory,
+            cancellation: cancellation,
+            onOutput: { filter.consume($0) }
+        )
+    }
+
     private static func makeOutputMonitor(folder: URL, onStatus: @escaping (String, String) -> Void) -> DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: .seconds(3))
@@ -620,4 +686,70 @@ private final class AddonWorkflowLogger {
     }
 
     deinit { try? handle.close() }
+}
+
+
+private final class DSwikiIndexerOutputFilter {
+    private let lock = NSLock()
+    private let onOutput: (String) -> Void
+    private var pending = ""
+    private var printedDeciles = Set<Int>()
+    private static let progressPattern = try! NSRegularExpression(
+        pattern: #"^\s*Processed:\s*\d+\s+articles\s+\((\d+)%\)\s*$"#
+    )
+
+    init(onOutput: @escaping (String) -> Void) {
+        self.onOutput = onOutput
+    }
+
+    func consume(_ chunk: String) {
+        lock.lock()
+        pending.append(chunk)
+        var lines: [(String, String)] = []
+        var lineStart = pending.startIndex
+        var cursor = lineStart
+        while cursor < pending.endIndex {
+            let character = pending[cursor]
+            guard character == "\n" || character == "\r" else {
+                cursor = pending.index(after: cursor)
+                continue
+            }
+            var delimiter = String(character)
+            var next = pending.index(after: cursor)
+            if character == "\r", next < pending.endIndex, pending[next] == "\n" {
+                delimiter = "\r\n"
+                next = pending.index(after: next)
+            }
+            lines.append((String(pending[lineStart..<cursor]), delimiter))
+            lineStart = next
+            cursor = next
+        }
+        pending = String(pending[lineStart...])
+        lock.unlock()
+
+        for (line, delimiter) in lines { emit(line, delimiter: delimiter) }
+    }
+
+    func finish() {
+        lock.lock()
+        let trailing = pending
+        pending = ""
+        lock.unlock()
+        if !trailing.isEmpty { emit(trailing, delimiter: "") }
+    }
+
+    private func emit(_ line: String, delimiter: String) {
+        let range = NSRange(line.startIndex..., in: line)
+        if let match = Self.progressPattern.firstMatch(in: line, range: range),
+           let percentageRange = Range(match.range(at: 1), in: line),
+           let percentage = Int(line[percentageRange]) {
+            guard percentage > 0, percentage <= 100, percentage.isMultiple(of: 10) else { return }
+            lock.lock()
+            let isNewDecile = printedDeciles.insert(percentage).inserted
+            lock.unlock()
+            if isNewDecile { onOutput(line + "\n") }
+            return
+        }
+        onOutput(line + delimiter)
+    }
 }
