@@ -18,6 +18,16 @@ MWCFE exports are different: their compressed files are XML documents containing
 
 Wiki IDs map to DSwiki language codes only when the ID is exactly a supported two-letter ASCII prefix followed by `wiki`. For example, `frwiki` maps to `fr` after removing the suffix; the full identifier is not treated as a language prefix.
 
+## Manual DSwiki handoff
+
+The DSwiki add-on uses a sidebar to separate Sources, the MWCFE library, Merge & index, and Handoff while keeping all sections in the same model. Handoff never runs automatically. The user chooses an existing `dswiki-<language>-merged-build/` folder and starts inspection with an explicit button.
+
+Inspection is read-only. It reads `dswiki-resume.json`, checks staged archive count and BZip2 integrity, parses the merged XML when present, and checks index-file presence. It proposes staging when no complete staged set or merged XML exists, merging when all expected staged files validate but merged XML is absent or invalid, indexing when merged XML is valid and indexing remains, and validation when the checkpoint says indexing finished and required outputs exist. It does not create directories, write logs, or delete files.
+
+Every detected proposal requires confirmation. If the user declines, the interface shows a phase picker; the selected phase then requires its own final confirmation. Staging requires the user to reselect the original inputs. Before removing the interrupted build folder, it checks the file count, language prefix, regular-file status, and BZip2 integrity; MWCFE inputs also pass their manifest SHA-256 check. Merging starts from the validated staged archives and replaces any partial merged XML. Indexing validates and reuses the existing plain merged XML, skips staging and merging, and deletes only `articles.*` outputs after confirmation before rerunning `dwiki-indexer-port`. Validation checks the existing index and database streams without rerunning the indexer. Existing partial index files are listed before an indexing restart.
+
+The atomic JSON checkpoint records the current phase, merge mode, language code, whether input files are MWCFE page ranges, and expected input count. The workflow updates it at staging, merging, indexing, validation, and completion boundaries. Artifact checks remain necessary because a process can stop between writing an output and updating its checkpoint.
+
 ## MWCFE catalogue, verification, and local library
 
 All discovery and downloads use the official root `https://dumps.wikimedia.org/other/mediawiki_content_current/`. MWCFE directories are organized by wiki ID, snapshot date, and `xml/bzip2`; country selection supplies language suggestions, not a claim that each country has one national wiki.[2]
@@ -28,7 +38,7 @@ Before staging a library file for indexing, the add-on copies it into the new bu
 
 ## Storage, output, and app bundle
 
-Each DSwiki build is created in a new `dswiki-<language>-merged-build/` directory and never overwrites an existing build. The build preserves staged inputs, merged XML, the copied indexer, indexed database, and activity log; scratch files are removed. Disk preflight is advisory and allows substantial working room for downloads, merged XML, and indexed output.
+Each new DSwiki build is created in a new `dswiki-<language>-merged-build/` directory and never overwrites an existing build. The build preserves staged inputs, merged XML, the copied indexer, indexed database, activity log, and `dswiki-resume.json`; scratch files are removed. Manual handoff is the only path that resumes an existing build. Disk preflight is advisory and allows substantial working room for downloads, merged XML, and indexed output.
 
 The repository has no root `Contents/` directory. Swift sources live in `Code/`. Raw app inputs live in root `Resources/`: `Resources/Info.plist`, `Resources/AppIcon.icns`, and `Resources/Add-ons/DSwiki/dwiki-indexer-port` plus `Resources/Add-ons/DSwiki/GPL-3.0.txt`. The app bundles the addon executable under `Contents/Resources/Add-ons/DSwiki/dwiki-indexer-port`, and the runtime lookup uses this exact path and name.
 
@@ -36,7 +46,7 @@ The single `build.sh` creates `kefoXML.app` and performs app compilation and pac
 
 ## Verification status
 
-The converter and DSwiki workflow previously passed ARM64 builds and fixture-based tests for TXT GZip/ZIP/BZip2 conversions and comparison, XML bridge conversion and validation, `frwiki`/`enwiki` code mapping, SHA-256 verification, page-range merging, local fragment reconstruction, and MWCFE library scans. A direct-in-app build also passed before the latest DSwiki executable rename and root cache change. Those final filename and cache lifecycle edits have not been built because the existing release app was explicitly left untouched. No live multi-gigabyte MWCFE archive was downloaded, and the live network download action has not been end-to-end exercised in these fixture tests.
+The converter and DSwiki workflow previously passed ARM64 builds and fixture-based tests for TXT GZip/ZIP/BZip2 conversions and comparison, XML bridge conversion and validation, `frwiki`/`enwiki` code mapping, SHA-256 verification, page-range merging, local fragment reconstruction, and MWCFE library scans. The handoff changes passed a source typecheck with the project compiler flags; the app bundle was not built or touched. No new fixture suite or live multi-gigabyte MWCFE archive was run for the handoff implementation. The live network download action has not been end-to-end exercised in these fixture tests.
 
 ## References
 

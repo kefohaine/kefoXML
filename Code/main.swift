@@ -221,102 +221,60 @@ private func comparisonText(_ result: CompressionComparison, rawBytes: Int64) ->
     return difference >= 0 ? String(format: "%.1f%% smaller", difference) : String(format: "%.1f%% larger", -difference)
 }
 
+enum DSwikiSidebarSection: String, CaseIterable, Identifiable {
+    case sources
+    case mwcfe
+    case build
+    case handoff
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .sources: return "Sources"
+        case .mwcfe: return "MWCFE library"
+        case .build: return "Merge & index"
+        case .handoff: return "Handoff"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .sources: return "doc.on.doc"
+        case .mwcfe: return "externaldrive"
+        case .build: return "gearshape.2"
+        case .handoff: return "arrow.counterclockwise"
+        }
+    }
+}
+
 private struct DSwikiAddonTab: View {
     @ObservedObject var model: DSwikiAddonModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "books.vertical.fill")
-                    .font(.system(size: 32, weight: .medium))
-                    .foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("DSwiki Add-on").font(.title2.bold())
-                    Text("Local XML archives or downloaded Wikimedia Foundation exports.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let output = model.outputURL, model.completed {
-                    Button("Reveal build", systemImage: "folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([output])
-                    }
-                }
-            }
-
-            GroupBox("Source") {
-                Picker("Source", selection: Binding(get: { model.sourceMode }, set: { model.setSourceMode($0) })) {
-                    ForEach(DSwikiSourceMode.allCases) { source in Text(source.title).tag(source) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(model.isRunning)
-                .padding(.vertical, 3)
-            }
-
-            if model.sourceMode == .local {
-                localFilesSection
-            } else {
-                catalogueSection
-            }
-
-            GroupBox("Merge mode") {
-                VStack(alignment: .leading, spacing: 7) {
-                    Picker("Mode", selection: $model.mode) {
-                        ForEach(DSwikiMergeMode.allCases) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .disabled(model.isRunning || model.sourceMode == .mwcfe)
-                    Text(model.mode.explanation)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 3)
-            }
-
-            GroupBox("Build location") {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(model.outputParentURL?.path ?? "Choose a folder for the new build")
-                            .font(.system(.caption, design: .monospaced))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                        Text("Creates a new dswiki-<language>-merged-build folder; existing output is never overwritten.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 14) {
+            sidebar
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "books.vertical.fill").font(.system(size: 26, weight: .medium)).foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("DSwiki Add-on").font(.title2.bold())
+                        Text(model.selectedSection.title).font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Choose folder…", action: model.chooseOutputParent).disabled(model.isRunning)
+                    if let output = model.outputURL, model.completed {
+                        Button("Reveal build", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([output]) }
+                    }
                 }
-                .padding(.vertical, 3)
-            }
-
-            HStack(spacing: 10) {
-                Button { model.start() } label: {
-                    Label(model.isRunning && model.operationIsBuild ? "Building…" : "Merge and index", systemImage: "play.fill")
+                ScrollView {
+                    sectionContent
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 3)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canStart)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.status).font(.callout.weight(.medium))
-                    Text(model.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Button("Clear log") { model.clearLog() }.buttonStyle(.borderless).disabled(model.isRunning)
+                .scrollIndicators(.visible)
             }
-            OperationProgress(isActive: model.isRunning, progress: model.progress, status: model.status, onCancel: model.cancel)
-
-            ScrollView {
-                Text(model.logText.isEmpty ? "Operation details appear here." : model.logText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(model.logText.isEmpty ? Color.secondary : Color.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(10)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
-            .frame(minHeight: 100)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(minWidth: 850, minHeight: 600)
         .fileImporter(
             isPresented: $model.isImporterPresented,
             allowedContentTypes: [UTType(filenameExtension: "bz2") ?? .data],
@@ -327,9 +285,187 @@ private struct DSwikiAddonTab: View {
             case .failure(let error): model.reportImportError(error)
             }
         }
+        .confirmationDialog("Resume this DSwiki build?", isPresented: $model.showResumeConfirmation, titleVisibility: .visible) {
+            Button("Resume from \(model.confirmationPhase.title)") {
+                if model.showPhaseFallback { model.resumeManual() } else { model.resumeDetected() }
+            }
+            if !model.showPhaseFallback {
+                Button("No — choose a phase…") { model.beginManualResume() }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { Text(model.resumeConfirmationMessage) }
         .alert("DSwiki Add-on", isPresented: $model.showError) {
             Button("OK", role: .cancel) { }
         } message: { Text(model.errorMessage) }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("DSwiki")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.top, 7)
+            ForEach(DSwikiSidebarSection.allCases) { section in
+                Button {
+                    model.selectedSection = section
+                    if section == .mwcfe { model.setSourceMode(.mwcfe) }
+                    if section == .sources && model.sourceMode == .mwcfe { model.setSourceMode(.local) }
+                } label: {
+                    Label(section.title, systemImage: section.symbol)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .background(model.selectedSection == section ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.selectedSection == section ? Color.accentColor : Color.primary)
+                .disabled(model.isRunning || model.isDetectingResume)
+            }
+            Spacer(minLength: 10)
+        }
+        .frame(minWidth: 165, maxWidth: 165, maxHeight: .infinity, alignment: .topLeading)
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        switch model.selectedSection {
+        case .sources:
+            sourceSection
+        case .mwcfe:
+            catalogueSection
+        case .build:
+            buildSection
+        case .handoff:
+            handoffSection
+        }
+    }
+
+    private var sourceSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Input source") {
+                Picker("Source", selection: Binding(get: { model.sourceMode }, set: { model.setSourceMode($0) })) {
+                    ForEach(DSwikiSourceMode.allCases) { source in Text(source.title).tag(source) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.isRunning)
+                .padding(.vertical, 4)
+            }
+            if model.sourceMode == .local { localFilesSection } else { catalogueSection }
+        }
+    }
+
+    private var buildSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Merge mode") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Mode", selection: $model.mode) {
+                        ForEach(DSwikiMergeMode.allCases) { mode in Text(mode.title).tag(mode) }
+                    }
+                    .disabled(model.isRunning || model.sourceMode == .mwcfe)
+                    Text(model.mode.explanation).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+            GroupBox("Build location") {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(model.outputParentURL?.path ?? "Choose a folder for the new build")
+                        .font(.system(.caption, design: .monospaced)).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    HStack {
+                        Text("A new build folder is created; existing output is never overwritten.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Choose folder…", action: model.chooseOutputParent).disabled(model.isRunning)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            HStack(spacing: 10) {
+                Button { model.start() } label: {
+                    Label(model.isRunning && model.operationIsBuild ? "Building…" : "Merge and index", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canStart)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.status).font(.callout.weight(.medium))
+                    Text(model.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                Button("Clear log") { model.clearLog() }.buttonStyle(.borderless).disabled(model.isRunning)
+            }
+            OperationProgress(isActive: model.isRunning, progress: model.progress, status: model.status, onCancel: model.cancel)
+            logView(minHeight: 210)
+        }
+    }
+
+    private var handoffSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Manual resume") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Choose an existing build folder, then run read-only detection. No files change until you confirm a resume action.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 9) {
+                        Button("Choose build folder…", systemImage: "folder", action: model.chooseResumeFolder)
+                            .disabled(model.isRunning || model.isDetectingResume)
+                        Button("Detect interrupted phase", systemImage: "magnifyingglass", action: model.detectResume)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.isRunning || model.isDetectingResume || model.resumeTargetURL == nil)
+                    }
+                    if let target = model.resumeTargetURL {
+                        Text(target.path).font(.system(.caption, design: .monospaced)).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    if model.isDetectingResume { ProgressView("Checking build artifacts…").controlSize(.small) }
+                    if let plan = model.resumePlan {
+                        Divider()
+                        Label("Detected: \(plan.phase.title)", systemImage: "arrow.counterclockwise.circle")
+                            .font(.callout.weight(.semibold))
+                        Text(plan.confirmationMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if !plan.partialIndexFiles.isEmpty {
+                            Text("Present index files: \(plan.partialIndexFiles.joined(separator: ", "))")
+                                .font(.system(.caption2, design: .monospaced)).foregroundStyle(.orange).textSelection(.enabled)
+                        }
+                        if model.showPhaseFallback {
+                            Picker("Phase reached", selection: $model.manualResumePhase) {
+                                ForEach(DSwikiResumePhase.allCases.filter { $0 != .complete }) { phase in Text(phase.title).tag(phase) }
+                            }
+                            Text(model.manualResumeConfirmationMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Button("Confirm selected phase…", action: model.confirmManualResume)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.isRunning)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            GroupBox("Activity") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationProgress(isActive: model.isRunning, progress: model.progress, status: model.status, onCancel: model.cancel)
+                    logView(minHeight: 180)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func logView(minHeight: CGFloat) -> some View {
+        ScrollView {
+            Text(model.logText.isEmpty ? "Operation details appear here." : model.logText)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(model.logText.isEmpty ? Color.secondary : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(10)
+        }
+        .scrollIndicators(.visible)
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+        .frame(minHeight: minHeight)
     }
 
     private var localFilesSection: some View {
@@ -694,6 +830,7 @@ final class ConverterModel: ObservableObject {
 
 @MainActor
 final class DSwikiAddonModel: ObservableObject {
+    @Published var selectedSection: DSwikiSidebarSection = .sources
     @Published var sourceMode: DSwikiSourceMode = .local
     @Published var archives: [URL] = []
     @Published var isImporterPresented = false
@@ -710,6 +847,12 @@ final class DSwikiAddonModel: ObservableObject {
     @Published var completed = false
     @Published var showError = false
     @Published var errorMessage = ""
+    @Published var resumeTargetURL: URL?
+    @Published var resumePlan: DSwikiResumePlan?
+    @Published var isDetectingResume = false
+    @Published var showResumeConfirmation = false
+    @Published var showPhaseFallback = false
+    @Published var manualResumePhase: DSwikiResumePhase = .staging
     @Published var countryCode = WikimediaCatalog.countries.first(where: { $0.code == "US" })?.code ?? "US"
     @Published var availableWikiIDs: [String] = []
     @Published var selectedWikiID = ""
@@ -722,6 +865,14 @@ final class DSwikiAddonModel: ObservableObject {
     @Published var selectedLibrarySnapshotID = ""
     private var operationID = UUID()
     private var cancellation: OperationCancellation?
+
+    var manualResumeConfirmationMessage: String {
+        guard var plan = resumePlan else { return "" }
+        plan.phase = manualResumePhase
+        return plan.confirmationMessage
+    }
+    var confirmationPhase: DSwikiResumePhase { showPhaseFallback ? manualResumePhase : (resumePlan?.phase ?? .staging) }
+    var resumeConfirmationMessage: String { showPhaseFallback ? manualResumeConfirmationMessage : (resumePlan?.confirmationMessage ?? "") }
 
     var visibleLibrarySnapshots: [WikimediaDumpSnapshot] { librarySnapshots }
     var visibleWikiIDs: [String] {
@@ -741,11 +892,18 @@ final class DSwikiAddonModel: ObservableObject {
     }
 
     func setSourceMode(_ value: DSwikiSourceMode) {
+        guard value != sourceMode else { return }
         sourceMode = value
         snapshot = nil
         snapshotIsStored = false
         selectedRemoteFiles = []
-        if value == .mwcfe { mode = .orderedFragments } else { mode = .completeDumps }
+        if value == .mwcfe {
+            mode = .orderedFragments
+            selectedSection = .mwcfe
+        } else {
+            mode = .completeDumps
+            selectedSection = .sources
+        }
     }
 
     func setCountryCode(_ value: String) {
@@ -800,6 +958,116 @@ final class DSwikiAddonModel: ObservableObject {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url { outputParentURL = url }
+    }
+
+    func chooseResumeFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose an existing DSwiki build folder"
+        panel.prompt = "Inspect this build"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            resumeTargetURL = url
+            resumePlan = nil
+            showPhaseFallback = false
+        }
+    }
+
+    func detectResume() {
+        guard let target = resumeTargetURL, !isRunning, !isDetectingResume else { return }
+        isDetectingResume = true
+        resumePlan = nil
+        showPhaseFallback = false
+        status = "Inspecting build…"
+        detail = "Read-only scan; no files are changed."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let plan = try DSwikiAddonWorkflow.inspectResume(at: target)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isDetectingResume = false
+                    self.resumePlan = plan
+                    self.manualResumePhase = plan.phase
+                    self.status = "Interrupted phase detected"
+                    self.detail = plan.phase.title
+                    self.showResumeConfirmation = true
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isDetectingResume = false
+                    self.status = "Detection failed"
+                    self.detail = error.localizedDescription
+                    self.errorMessage = error.localizedDescription
+                    self.showError = true
+                }
+            }
+        }
+    }
+
+    func beginManualResume() {
+        guard let resumePlan else { return }
+        manualResumePhase = resumePlan.phase
+        showPhaseFallback = true
+    }
+
+    func confirmManualResume() {
+        guard resumePlan != nil else { return }
+        showResumeConfirmation = true
+    }
+
+    func resumeDetected() {
+        guard let resumePlan else { return }
+        startResume(plan: resumePlan)
+    }
+
+    func resumeManual() {
+        guard var plan = resumePlan else { return }
+        plan.phase = manualResumePhase
+        startResume(plan: plan)
+    }
+
+    private func startResume(plan: DSwikiResumePlan) {
+        guard !isRunning else { return }
+        let selectedSource: DSwikiInputSource
+        switch sourceMode {
+        case .local:
+            selectedSource = .local(archives)
+        case .mwcfe:
+            if let snapshot {
+                selectedSource = .mwcfe(snapshot: snapshot, files: snapshot.files.filter { selectedRemoteFiles.contains($0.fileName) })
+            } else {
+                selectedSource = .local([])
+            }
+        }
+        mode = plan.mode
+        completed = false
+        outputURL = nil
+        showPhaseFallback = false
+        let (id, token, registry) = begin("Resuming from \(plan.phase.title)…", build: true)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let result = try DSwikiAddonWorkflow.run(
+                    source: selectedSource,
+                    mode: plan.mode,
+                    outputParentURL: plan.folderURL.deletingLastPathComponent(),
+                    resumePlan: plan,
+                    cancellation: token,
+                    onLog: { text in DispatchQueue.main.async { self?.append(text, id: id) } },
+                    onStatus: { status, detail in DispatchQueue.main.async { self?.update(status, detail: detail, id: id) } },
+                    onProgress: { value in DispatchQueue.main.async { self?.setProgress(value, id: id) } }
+                )
+                DispatchQueue.main.async {
+                    guard let self, self.operationID == id else { ForegroundTaskRegistry.finish(registry); return }
+                    self.completed = true
+                    self.outputURL = result.folderURL
+                    self.detail = "\(result.articleCount.formatted()) articles; \(result.databaseFileCount) database file(s) passed BZip2 CRC checks."
+                    self.finishSuccess("Build complete", message: "\nBuild folder: \(result.folderURL.path)\n", id: id, registry: registry)
+                }
+            } catch { DispatchQueue.main.async { self?.finish(error, id: id, registry: registry) } }
+        }
     }
 
     func searchCountry() {

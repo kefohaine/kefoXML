@@ -7,7 +7,62 @@ struct DSwikiAddonResult {
     let databaseFileCount: Int
 }
 
-enum DSwikiMergeMode: String, CaseIterable, Identifiable {
+enum DSwikiResumePhase: String, CaseIterable, Identifiable, Codable {
+    case staging
+    case merging
+    case indexing
+    case validating
+    case complete
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .staging: return "Copy and validate inputs"
+        case .merging: return "Merge XML"
+        case .indexing: return "Run DSwiki indexer"
+        case .validating: return "Validate indexed output"
+        case .complete: return "Complete"
+        }
+    }
+}
+
+struct DSwikiResumePlan {
+    let folderURL: URL
+    var phase: DSwikiResumePhase
+    let mode: DSwikiMergeMode
+    let languageCode: String
+    let usesMWCFEPageRanges: Bool
+    let partialIndexFiles: [String]
+    let expectedInputCount: Int
+
+    var confirmationMessage: String {
+        switch phase {
+        case .staging:
+            return "The incomplete build folder will be removed and recreated from the selected inputs."
+        case .merging:
+            return "The merge will restart from staged archives. Any partial merged XML and partial index files will be replaced."
+        case .indexing:
+            return partialIndexFiles.isEmpty
+                ? "The validated merged XML will be indexed."
+                : "The partial index output will be deleted before the indexer runs: \(partialIndexFiles.joined(separator: ", "))."
+        case .validating:
+            return "Existing index files will be checked; the indexer will not run again."
+        case .complete:
+            return "This build is already complete."
+        }
+    }
+}
+
+private struct DSwikiProgressRecord: Codable {
+    var phase: DSwikiResumePhase
+    var mode: DSwikiMergeMode
+    var languageCode: String
+    var usesMWCFEPageRanges: Bool
+    var expectedInputCount: Int
+}
+
+enum DSwikiMergeMode: String, CaseIterable, Identifiable, Codable {
     case completeDumps
     case orderedFragments
 
@@ -36,16 +91,88 @@ enum DSwikiInputSource {
 }
 
 enum DSwikiAddonWorkflow {
+    static func inspectResume(at buildRoot: URL) throws -> DSwikiResumePlan {
+        let manager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: buildRoot.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw KefoXMLError.message("Choose an existing DSwiki build folder.")
+        }
+        let recordURL = buildRoot.appendingPathComponent("dswiki-resume.json")
+        let record = (try? Data(contentsOf: recordURL)).flatMap { try? JSONDecoder().decode(DSwikiProgressRecord.self, from: $0) }
+        let prefix = "dswiki-"
+        let suffix = "-merged-build"
+        let folderLanguage = buildRoot.lastPathComponent.hasPrefix(prefix) && buildRoot.lastPathComponent.hasSuffix(suffix)
+            ? String(buildRoot.lastPathComponent.dropFirst(prefix.count).dropLast(suffix.count)) : ""
+        let languageCode = record?.languageCode ?? folderLanguage
+        guard languageCode.count == 2 else { throw KefoXMLError.message("The selected folder is not a recognized DSwiki build.") }
+        let rawFolder = buildRoot.appendingPathComponent("raw", isDirectory: true)
+        let sourcesFolder = rawFolder.appendingPathComponent("sources", isDirectory: true)
+        let staged = (try? manager.contentsOfDirectory(at: sourcesFolder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let stagedArchives = staged.filter { $0.lastPathComponent.lowercased().hasSuffix(".xml.bz2") && KefoXMLEngine.fileSize($0) > 0 }
+        let expectedInputCount = record?.expectedInputCount ?? stagedArchives.count
+        let stagedInputsAreComplete: Bool
+        if expectedInputCount > 0 && stagedArchives.count == expectedInputCount {
+            stagedInputsAreComplete = stagedArchives.allSatisfy { archive in
+                (try? KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in })) != nil
+            }
+        } else {
+            stagedInputsAreComplete = false
+        }
+        let mergedXML = rawFolder.appendingPathComponent("\(languageCode)-merged.xml")
+        let mergedIsValid: Bool
+        if KefoXMLEngine.fileSize(mergedXML) > 0 {
+            do { try KefoXMLEngine.validateXMLFile(mergedXML); mergedIsValid = true }
+            catch { mergedIsValid = false }
+        } else {
+            mergedIsValid = false
+        }
+        let outputFolder = buildRoot.appendingPathComponent("output/dswiki", isDirectory: true)
+        let outputFiles = (try? manager.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: nil)) ?? []
+        let partialIndexFiles = outputFiles.map(\.lastPathComponent).filter { $0.hasPrefix("articles.") }.sorted()
+        if record?.phase == .complete, mergedIsValid, !partialIndexFiles.isEmpty {
+            throw KefoXMLError.message("This DSwiki build is already marked complete. Choose its output folder to review the files instead of resuming it.")
+        }
+        let outputIsReady = ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"].allSatisfy {
+            KefoXMLEngine.fileSize(outputFolder.appendingPathComponent($0)) > 0
+        }
+        let phase: DSwikiResumePhase
+        if mergedIsValid {
+            phase = record?.phase == .validating && outputIsReady ? .validating : .indexing
+        } else if stagedInputsAreComplete {
+            phase = .merging
+        } else {
+            phase = .staging
+        }
+        return DSwikiResumePlan(
+            folderURL: buildRoot,
+            phase: phase,
+            mode: record?.mode ?? .completeDumps,
+            languageCode: languageCode,
+            usesMWCFEPageRanges: record?.usesMWCFEPageRanges ?? false,
+            partialIndexFiles: partialIndexFiles,
+            expectedInputCount: expectedInputCount
+        )
+    }
+
+    private static func writeCheckpoint(_ phase: DSwikiResumePhase, mode: DSwikiMergeMode, languageCode: String, usesMWCFEPageRanges: Bool, expectedInputCount: Int, to buildRoot: URL) throws {
+        let record = DSwikiProgressRecord(phase: phase, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: usesMWCFEPageRanges, expectedInputCount: expectedInputCount)
+        try JSONEncoder().encode(record).write(to: buildRoot.appendingPathComponent("dswiki-resume.json"), options: .atomic)
+    }
+
     static func run(
         source: DSwikiInputSource,
         mode: DSwikiMergeMode,
         outputParentURL: URL,
+        resumePlan: DSwikiResumePlan? = nil,
         cancellation: OperationCancellation,
         onLog: @escaping (String) -> Void,
         onStatus: @escaping (String, String) -> Void,
         onProgress: @escaping (Double?) -> Void
     ) throws -> DSwikiAddonResult {
         try cancellation.check()
+        if let resumePlan {
+            return try resumeExisting(resumePlan, source: source, cancellation: cancellation, onLog: onLog, onStatus: onStatus, onProgress: onProgress)
+        }
         let manager = FileManager.default
         let mwcfeInfo: (WikimediaDumpSnapshot, [WikimediaDumpFile])?
         let requestedArchives: [URL]
@@ -119,6 +246,7 @@ enum DSwikiAddonWorkflow {
         defer { try? manager.removeItem(at: workingDirectory) }
         try manager.createDirectory(at: binFolder, withIntermediateDirectories: true)
         try manager.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+        try writeCheckpoint(.staging, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
 
         let logger = try AddonWorkflowLogger(url: outputFolder.appendingPathComponent("automation.log"))
         func log(_ text: String) {
@@ -166,6 +294,7 @@ enum DSwikiAddonWorkflow {
         }
         onProgress(0.58)
         log("\n")
+        try writeCheckpoint(.merging, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
 
         guard let bundledIndexer = Bundle.main.resourceURL?
             .appendingPathComponent("Add-ons", isDirectory: true)
@@ -221,6 +350,7 @@ enum DSwikiAddonWorkflow {
         }
         try cancellation.check()
         log("Validated merged XML: raw/\(mergedURL.lastPathComponent) (\(KefoXMLEngine.byteString(KefoXMLEngine.fileSize(mergedURL))))\n")
+        try writeCheckpoint(.indexing, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
 
         onStatus("Indexing merged XML…", "This may take a while; generated database sizes are monitored.")
         onProgress(nil)
@@ -237,6 +367,7 @@ enum DSwikiAddonWorkflow {
         try cancellation.check()
         indexerTimer.cancel()
         log("\nIndexer completed successfully.\n")
+        try writeCheckpoint(.validating, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
 
         for name in ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"] {
             try cancellation.check()
@@ -267,6 +398,181 @@ enum DSwikiAddonWorkflow {
         }
         let articleCount = UInt32(ifoData[2]) | (UInt32(ifoData[3]) << 8) | (UInt32(ifoData[4]) << 16) | (UInt32(ifoData[5]) << 24)
         guard articleCount > 0 else { throw KefoXMLError.message("The generated .ifo header reports zero indexed articles.") }
+        try writeCheckpoint(.complete, mode: mode, languageCode: languageCode, usesMWCFEPageRanges: mwcfeInfo != nil, expectedInputCount: inputCount, to: buildRoot)
+        onProgress(1)
+        log("\nVerified \(articleCount) indexed articles; \(databaseFiles.count) database file(s) passed CRC checks.\n")
+        return DSwikiAddonResult(folderURL: buildRoot, articleCount: articleCount, mergedPageCount: mergedPageCount, databaseFileCount: databaseFiles.count)
+    }
+
+    private static func resumeExisting(
+        _ plan: DSwikiResumePlan,
+        source: DSwikiInputSource,
+        cancellation: OperationCancellation,
+        onLog: @escaping (String) -> Void,
+        onStatus: @escaping (String, String) -> Void,
+        onProgress: @escaping (Double?) -> Void
+    ) throws -> DSwikiAddonResult {
+        try cancellation.check()
+        let manager = FileManager.default
+        let buildRoot = plan.folderURL
+        if plan.phase == .staging {
+            let inputsAreReady: Bool
+            switch source {
+            case .local(let archives):
+                inputsAreReady = !archives.isEmpty
+                    && (plan.expectedInputCount == 0 || archives.count == plan.expectedInputCount)
+                    && (plan.mode != .orderedFragments || archives.count >= 2)
+                    && archives.allSatisfy { $0.lastPathComponent.lowercased().hasSuffix(".xml.bz2") }
+                    && Set(archives.map { languageCode(from: $0) }) == [plan.languageCode]
+                guard inputsAreReady else {
+                    throw KefoXMLError.message("Re-select the original local inputs for this staging phase, with the same file count and language code.")
+                }
+                for archive in archives {
+                    try cancellation.check()
+                    let values = try archive.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    guard values.isRegularFile == true, (values.fileSize ?? 0) > 0 else {
+                        throw KefoXMLError.message("The selected input is missing or empty: \(archive.path)")
+                    }
+                    try KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in }, cancellation: cancellation)
+                }
+            case .mwcfe(let snapshot, let files):
+                inputsAreReady = !files.isEmpty
+                    && (plan.expectedInputCount == 0 || files.count == plan.expectedInputCount)
+                    && (plan.mode != .orderedFragments || files.count >= 2)
+                    && WikimediaCatalog.dswikiLanguageCode(forWikiID: snapshot.wikiID) == plan.languageCode
+                    && files.allSatisfy { snapshot.files.contains($0) }
+                guard inputsAreReady else {
+                    throw KefoXMLError.message("Re-select the original MWCFE snapshot files for this staging phase, with the same file count and language code.")
+                }
+                for file in files {
+                    try cancellation.check()
+                    let archive = snapshot.directoryURL.appendingPathComponent(file.fileName)
+                    guard KefoXMLEngine.fileSize(archive) > 0 else { throw KefoXMLError.message("The selected MWCFE file is missing: \(file.fileName)") }
+                    _ = try WikimediaCatalog.verifySHA256(of: archive, expected: file.sha256, cancellation: cancellation)
+                    try KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in }, cancellation: cancellation)
+                }
+            }
+            try manager.removeItem(at: buildRoot)
+            return try run(source: source, mode: plan.mode, outputParentURL: buildRoot.deletingLastPathComponent(), cancellation: cancellation, onLog: onLog, onStatus: onStatus, onProgress: onProgress)
+        }
+
+        let rawFolder = buildRoot.appendingPathComponent("raw", isDirectory: true)
+        let sourcesFolder = rawFolder.appendingPathComponent("sources", isDirectory: true)
+        let workingDirectory = rawFolder.appendingPathComponent(".merge-work", isDirectory: true)
+        let binFolder = buildRoot.appendingPathComponent("bin", isDirectory: true)
+        let outputFolder = buildRoot.appendingPathComponent("output/dswiki", isDirectory: true)
+        let mergedURL = rawFolder.appendingPathComponent("\(plan.languageCode)-merged.xml")
+
+        var stagedForMerge: [URL] = []
+        if plan.phase == .merging {
+            stagedForMerge = (try? manager.contentsOfDirectory(at: sourcesFolder, includingPropertiesForKeys: [.fileSizeKey]))?
+                .filter { $0.lastPathComponent.lowercased().hasSuffix(".xml.bz2") && KefoXMLEngine.fileSize($0) > 0 }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+            guard !stagedForMerge.isEmpty,
+                  stagedForMerge.count == plan.expectedInputCount,
+                  plan.mode != .orderedFragments || stagedForMerge.count >= 2 else {
+                throw KefoXMLError.message("The staged input set is incomplete for the selected merge phase. Choose the input-staging phase instead.")
+            }
+            for archive in stagedForMerge {
+                try cancellation.check()
+                try KefoXMLEngine.validateCompressed(archive, format: .bzip2, onOutput: { _ in }, cancellation: cancellation)
+            }
+        } else {
+            guard KefoXMLEngine.fileSize(mergedURL) > 0 else {
+                throw KefoXMLError.message("The merged XML required for this phase is missing. Choose the merge phase instead.")
+            }
+            try KefoXMLEngine.validateXMLFile(mergedURL, cancellation: cancellation)
+        }
+        if plan.phase != .validating {
+            guard let bundledIndexer = Bundle.main.resourceURL?
+                .appendingPathComponent("Add-ons", isDirectory: true)
+                .appendingPathComponent("DSwiki", isDirectory: true)
+                .appendingPathComponent("dwiki-indexer-port"),
+                  manager.isExecutableFile(atPath: bundledIndexer.path) else {
+                throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
+            }
+        }
+
+        try manager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: workingDirectory) }
+        try manager.createDirectory(at: binFolder, withIntermediateDirectories: true)
+        try manager.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+        let logger = try AddonWorkflowLogger(url: outputFolder.appendingPathComponent("automation.log"))
+        func log(_ text: String) { logger.write(text); onLog(text) }
+        log("\nkefoXML — DSwiki manual handoff\nResume phase: \(plan.phase.title)\n")
+
+        var mergedPageCount: Int?
+        if plan.phase == .merging {
+            let staged = stagedForMerge
+            for archive in staged { onStatus("Validated staged archive", archive.lastPathComponent) }
+            if manager.fileExists(atPath: mergedURL.path) { try manager.removeItem(at: mergedURL) }
+            switch plan.mode {
+            case .completeDumps:
+                mergedPageCount = try MediaWikiXMLMerger.mergeCompleteBzip2Dumps(staged, workingDirectory: workingDirectory, to: mergedURL, cancellation: cancellation, onProgress: { onStatus($0, "Resuming from staged archives.") }, onOutput: log)
+            case .orderedFragments where plan.usesMWCFEPageRanges:
+                mergedPageCount = try MediaWikiXMLMerger.mergeCompleteBzip2Dumps(staged, workingDirectory: workingDirectory, to: mergedURL, cancellation: cancellation, onProgress: { onStatus($0, "Merging MWCFE page ranges in saved file order.") }, onOutput: log)
+            case .orderedFragments:
+                try MediaWikiXMLMerger.concatenateXMLFragments(staged, workingDirectory: workingDirectory, to: mergedURL, cancellation: cancellation, onProgress: { onStatus($0, "Joining local XML fragments in saved file order.") }, onOutput: log)
+                mergedPageCount = nil
+            }
+            try writeCheckpoint(.indexing, mode: plan.mode, languageCode: plan.languageCode, usesMWCFEPageRanges: plan.usesMWCFEPageRanges, expectedInputCount: plan.expectedInputCount, to: buildRoot)
+        }
+
+        let indexerURL = binFolder.appendingPathComponent("dwiki-indexer-port")
+        if plan.phase != .validating {
+            guard let bundledIndexer = Bundle.main.resourceURL?
+                .appendingPathComponent("Add-ons", isDirectory: true)
+                .appendingPathComponent("DSwiki", isDirectory: true)
+                .appendingPathComponent("dwiki-indexer-port"),
+                  manager.isExecutableFile(atPath: bundledIndexer.path) else {
+                throw KefoXMLError.message("The bundled DSwiki indexer is missing. Build the app using build.sh.")
+            }
+            if !manager.isExecutableFile(atPath: indexerURL.path) {
+                if manager.fileExists(atPath: indexerURL.path) { try manager.removeItem(at: indexerURL) }
+                try manager.copyItem(at: bundledIndexer, to: indexerURL)
+                try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: indexerURL.path)
+            }
+        }
+
+        if plan.phase != .validating {
+            for file in try manager.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: nil) where file.lastPathComponent.hasPrefix("articles.") {
+                try cancellation.check()
+                try manager.removeItem(at: file)
+            }
+            try writeCheckpoint(.indexing, mode: plan.mode, languageCode: plan.languageCode, usesMWCFEPageRanges: plan.usesMWCFEPageRanges, expectedInputCount: plan.expectedInputCount, to: buildRoot)
+            onStatus("Indexing merged XML…", "The previous partial index output was cleared after confirmation.")
+            let timer = makeOutputMonitor(folder: outputFolder, onStatus: onStatus)
+            defer { timer.cancel() }
+            try ProcessRunner.run(executableURL: indexerURL, arguments: [mergedURL.path], workingDirectory: outputFolder, cancellation: cancellation, onOutput: log)
+            try cancellation.check()
+            timer.cancel()
+            try writeCheckpoint(.validating, mode: plan.mode, languageCode: plan.languageCode, usesMWCFEPageRanges: plan.usesMWCFEPageRanges, expectedInputCount: plan.expectedInputCount, to: buildRoot)
+        }
+
+        for name in ["articles.ifo", "articles.idx", "articles.ao1", "articles.ao2"] {
+            try cancellation.check()
+            guard KefoXMLEngine.fileSize(outputFolder.appendingPathComponent(name)) > 0 else {
+                throw KefoXMLError.message("Missing or empty indexer output: output/dswiki/\(name)")
+            }
+        }
+        let databaseFiles = try manager.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: [.fileSizeKey])
+            .filter { $0.lastPathComponent.hasPrefix("articles.db") && KefoXMLEngine.fileSize($0) > 0 }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !databaseFiles.isEmpty else { throw KefoXMLError.message("The indexer did not create any non-empty articles.db* files.") }
+        for (index, database) in databaseFiles.enumerated() {
+            try cancellation.check()
+            onStatus("Checking \(database.lastPathComponent)…", "Verifying BZip2 stream and CRC.")
+            onProgress(0.86 + Double(index) / Double(max(1, databaseFiles.count)) * 0.12)
+            try KefoXMLEngine.validateCompressed(database, format: .bzip2, onOutput: log, cancellation: cancellation)
+        }
+        let ifoData = try Data(contentsOf: outputFolder.appendingPathComponent("articles.ifo"))
+        let reportedLanguage = String(bytes: ifoData.prefix(2), encoding: .ascii)?.lowercased()
+        guard ifoData.count >= 6, reportedLanguage == plan.languageCode else {
+            throw KefoXMLError.message("The generated articles.ifo language code does not match the expected prefix (\(plan.languageCode)).")
+        }
+        let articleCount = UInt32(ifoData[2]) | (UInt32(ifoData[3]) << 8) | (UInt32(ifoData[4]) << 16) | (UInt32(ifoData[5]) << 24)
+        guard articleCount > 0 else { throw KefoXMLError.message("The generated .ifo header reports zero indexed articles.") }
+        try writeCheckpoint(.complete, mode: plan.mode, languageCode: plan.languageCode, usesMWCFEPageRanges: plan.usesMWCFEPageRanges, expectedInputCount: plan.expectedInputCount, to: buildRoot)
         onProgress(1)
         log("\nVerified \(articleCount) indexed articles; \(databaseFiles.count) database file(s) passed CRC checks.\n")
         return DSwikiAddonResult(folderURL: buildRoot, articleCount: articleCount, mergedPageCount: mergedPageCount, databaseFileCount: databaseFiles.count)

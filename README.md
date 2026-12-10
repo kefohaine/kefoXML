@@ -12,6 +12,8 @@ Use local `.xml.bz2` inputs or browse Wikimedia Foundation's **MediaWiki Content
 
 Merge modes are **Individual** for complete local dumps and **Fragmented** for ordered local XML fragments. MWCFE files are page-range XML documents, so the add-on merges their page elements with an XML parser; it does not concatenate archive bytes. The indexed output is built from validated plain XML, and generated BZip2 database streams are integrity-tested.
 
+The add-on is organized into a sidebar for **Sources**, **MWCFE library**, **Merge & index**, and **Handoff**. Handoff is manual: choose an existing build folder and run read-only phase detection. kefoXML proposes the detected phase and asks for confirmation before changing files. If that proposal is declined, choose a phase from the list and confirm the selected action before it runs. Resuming at indexing uses the existing merged XML and skips input staging and merging. Partial index files are identified in the confirmation before they are replaced.
+
 ## Repository layout and build
 
 Swift sources are in `Code/`. Raw app inputs are in root `Resources/`: `Info.plist`, `AppIcon.icns`, and the DSwiki add-on files under `Resources/Add-ons/DSwiki/` (`dwiki-indexer-port` and its license). There is no root `Contents/` tree; the generated app has its own `kefoXML.app/Contents/` structure.
